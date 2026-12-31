@@ -1,0 +1,14 @@
+[Unit]
+Description=Koyuki Core P2P Daemon (non-VPN)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/koyukid --auto-init
+Restart=on-failure
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target
