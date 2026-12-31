@@ -74,3 +74,37 @@
 - Visual Novel text overlay/hooker mode in `koyukiread`.
 - **`koyuki backup`** (encrypted scheduled backup of SQLite databases to PC disk) & **`koyuki doctor`** (cross-device health diagnostics).
 - Context-aware automation rules (auto-DND when watching, charge+LAN auto-backup/sync, lock-screen media pause).
+
+---
+
+## 4. High-Impact Upgrades (Within the 9 Core Products)
+
+Upgrade bernilai tinggi yang masuk langsung ke 9 produk inti (tanpa perlu menambah repo baru):
+
+1. **Full Voice Mode & Real-Time Japanese *Kaiwa*:** tambahkan local STT (`whisper.cpp` / Faster-Whisper) di GPU PC berpasangan dengan TTS `koyukipet` (VOICEVOX / GPT-SoVITS) agar bisa ngobrol suara natural dari headset HP (`koyukimobile`) maupun hotkey Hyprland.
+2. **Screen-Aware Vision Companion:** hubungkan remote screenshot (`koyukibridge`) + share screenshot HP ke Vision LLM lokal (Ollama `qwen2.5-vl` / `gemma3`) untuk bantu baca error terminal, dialog VN, atau halaman manga langsung dari layar.
+3. **Unified Immersion Loop (`Watch + Read + Study`):** progres menonton `koyukiwatch`, membaca `koyukiread`, dan SRS `koyukistudy` menyatu ke 1 statistik immersion harian + widget streak `koyukishell` + universal 1-click sentence mining dari semua sumber.
+4. **Polished Unified Koyuki Dashboard:** 1 bahasa desain Koyuki (`#16202b`, `#22303f`, `#b3bee2`, `#f3c9d2`) untuk Device Radar, Unified File & Photo Grid, dan Activity Timeline di `koyukibridge` (PC/Laptop) & `koyukimobile` (HP).
+5. **Self-Hosted Relay (ID/SG) & `koyuki update`:** jalankan `deploy/relay/` di VPS terdekat untuk RTT ~15–30ms saat di luar rumah, plus auto-updater dari GitHub Releases.
+
+---
+
+## 5. Fast-Track Sprint Cadence (~12 Weeks when Free Time is Available)
+
+- **Weeks 1–2:** Permanent `koyukid` auto-start (Linux + Windows) + `koyukibridge` v0.1 (Clipboard, Auto-OTP, Koyuki Drop, Remote Screenshot, File/Photo Explorer) + `koyukimobile` v0.2.
+- **Weeks 3–4:** Full Remote (`Live Peek`, Virtual Touchpad/Media Remote, App Launcher, Notif Mirror, WoL, LAN Auto-Backup HP → PC).
+- **Weeks 5–6:** Connect `koyukipet` (AI + Vector Memory + Voice STT/TTS + Vision) to `koyukid` & `koyukimobile`.
+- **Weeks 7–8:** Integrate `koyukishell`, `koyukiwatch`, `koyukiplay`, `koyukistudy` (theme sync, immersion tracker, 1-click mine, mobile SRS).
+- **Weeks 9–12:** Build `koyukiread` (Manga/LN/VN + MangaOCR + OpenJLPT) + `koyuki backup`, `koyuki doctor`, `koyuki update`, & hardening.
+
+---
+
+## 6. Optional Future Expansion Ideas (Post-Core Backlog)
+
+Hanya dipertimbangkan **setelah 9 produk inti stabil**:
+- **`koyukivoice`** — Dedicated local AI Voice Lab (GPT-SoVITS dataset/model manager, Whisper STT, VOICEVOX/Kokoro unified server).
+- **`koyukinote` / `koyukivault`** — Local-first encrypted notes, tasks, code snippets & personal `.env` vault ter-sync P2P + RAG `koyukipet`.
+- **`koyukilife`** — Personal finance & habit tracker 100% privat (bisa input lewat suara/chat ke Koyuki AI).
+- **`koyukiops`** — Personal DevOps/homelab/VPS/Docker monitor dengan alert ke `koyukishell` & `koyukimobile`.
+- **`koyukigame`** — Non-Steam game & Visual Novel launcher dengan **P2P Save-File Sync** antar PC Windows ↔ Laptop Linux.
+
