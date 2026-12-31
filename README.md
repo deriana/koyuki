@@ -47,33 +47,51 @@ Repo ini **secara tegas hanya mengurus fondasi konektivitas & identitas perangka
 
 ---
 
-## Rencana Workspace
+## Workspace
 
 ```text
 koyuki/
 ├── assets/logo/koyuki.svg      # Icon resmi Koyuki Core
 ├── docs/PRD.md                 # Product Requirements Document
 ├── AGENTS.md                   # Aturan repo (termasuk aturan commit wajib)
-└── crates/                     # (Roadmap Fase 1–3)
+└── crates/
     ├── koyuki-proto/           # Wire protocol, frame codec, pairing ticket
-    ├── koyuki-core/            # Identity, PeerStore, iroh Endpoint, Channel Mux
-    ├── koyuki-ipc/             # Local IPC server & client SDK
-    ├── koyukid/                # Daemon binary (Linux & Windows)
-    ├── koyuki-cli/             # CLI binary (`koyuki`)
-    └── koyuki-ffi/             # UniFFI bindings untuk Android Kotlin
+    ├── koyuki-core/            # Identity, PeerStore, iroh QUIC P2P, allowlist, router
+    ├── koyukid/                # Background daemon binary (`koyukid`)
+    └── koyuki-cli/             # CLI binary (`koyuki`)
 ```
 
 ---
 
-## Target Perintah CLI (Fase 1 — v0.1)
+## Quick Start (v0.1)
 
 ```bash
-koyuki init --name laptop-hyprland   # Buat identitas Ed25519 lokal
-koyuki pair                          # Tampilkan QR & invite ticket (berlaku 120 dtk)
-koyuki join koyuki1:...              # Daftarkan device baru ke ekosistem
-koyuki peers                         # Cek status device, jalur (LAN/P2P/Relay), & RTT
-koyuki ping pc-win                   # Uji konektivitas P2P (tetap jalan bareng NetBird)
-koyuki revoke old-phone              # Cabut akses device secara permanen
+# Build & test
+cargo test --workspace
+cargo build --release
+
+# 1. Inisialisasi identitas di masing-masing device (PC Windows / Laptop Linux)
+koyuki init --name laptop-hyprland --cap desktop
+# (di PC Windows)
+koyuki init --name pc-win --cap gpu --cap storage
+
+# 2. Pair device baru (muncul QR code + invite ticket sekali pakai 120 dtk)
+koyuki pair
+
+# 3. Join dari device lain
+koyuki join 'koyuki1:...'
+
+# 4. Verifikasi koneksi P2P (aman berdampingan dengan NetBird!)
+koyuki peers
+koyuki ping pc-win
+koyuki bench pc-win --mb 10
+
+# 5. Tes kirim/terima pesan channel
+koyuki listen koyuki.test             # di device penerima (atau jalankan `koyukid`)
+koyuki send pc-win koyuki.test "halo" # di device pengirim
+
+# 6. Cabut akses device lama
+koyuki revoke old-device --broadcast
 ```
 
 ---
