@@ -1,0 +1,112 @@
+name: CI & Multi-Platform Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  build-desktop:
+    name: Build (${{ matrix.target_name }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target_name: linux-x86_64
+            ext: ""
+          - os: windows-latest
+            target_name: windows-x86_64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p koyuki-cli -p koyukid
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp target/release/koyuki target/release/koyukid deploy/systemd/koyukid.service dist/
+          tar -czf koyuki-${{ matrix.target_name }}.tar.gz -C dist .
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/koyuki.exe, target/release/koyukid.exe, deploy/windows/install-task.ps1 dist/
+          Compress-Archive -Path dist/* -DestinationPath koyuki-${{ matrix.target_name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koyuki-${{ matrix.target_name }}
+          path: |
+            koyuki-*.tar.gz
+            koyuki-*.zip
+
+  build-android-ffi:
+    name: Build Android FFI (arm64-v8a + Kotlin)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build host library & generate Kotlin bindings
+        run: |
+          cargo build -p koyuki-ffi
+          mkdir -p dist/kotlin
+          cargo run -p koyuki-ffi --bin uniffi-bindgen -- generate \
+            --library target/debug/libkoyuki_ffi.so \
+            --config crates/koyuki-ffi/uniffi.toml \
+            --language kotlin \
+            --out-dir dist/kotlin
+      - name: Build Android arm64-v8a shared library
+        run: |
+          mkdir -p dist/jniLibs
+          cargo ndk -t arm64-v8a -o dist/jniLibs build --release -p koyuki-ffi
+      - name: Package Android FFI bundle
+        run: tar -czf koyuki-android-ffi-arm64.tar.gz -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koyuki-android-ffi-arm64
+          path: koyuki-android-ffi-arm64.tar.gz
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-desktop, build-android-ffi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
