@@ -1,0 +1,20 @@
+# Rust
+/target
+Cargo.lock
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local runtime / secrets (never commit device keys or pairing tokens)
+.env
+.env.*
+*.key
+*.pem
+peers.json
+ipc.token
+config.local.toml
