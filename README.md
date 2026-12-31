@@ -54,22 +54,25 @@ koyuki/
 ├── assets/logo/koyuki.svg      # Icon resmi Koyuki Core
 ├── docs/
 │   ├── PRD.md                  # Product Requirements Document
-│   └── PROTOCOL.md             # Spesifikasi P2P wire protocol & Local IPC API
+│   ├── PROTOCOL.md             # Spesifikasi P2P wire protocol & Local IPC API
+│   └── ANDROID.md              # Panduan build .so & Kotlin bindings (UniFFI)
 ├── deploy/
 │   ├── systemd/koyukid.service # Auto-start systemd --user (Linux / Hyprland)
-│   └── windows/install-task.ps1# Auto-start Scheduled Task (PC Windows)
+│   ├── windows/install-task.ps1# Auto-start Scheduled Task (PC Windows)
+│   └── relay/                  # Opsional self-hosted iroh-relay (Docker Compose)
 ├── AGENTS.md                   # Aturan repo (termasuk aturan commit wajib)
 └── crates/
     ├── koyuki-proto/           # Wire protocol, frame codec, pairing ticket
     ├── koyuki-core/            # Identity, PeerStore, iroh QUIC P2P, Presence, ByteStream mux
     ├── koyuki-ipc/             # Authenticated Local IPC (HTTP/WS + Unix Socket) & IpcClient SDK
     ├── koyukid/                # Background daemon binary (`koyukid`)
-    └── koyuki-cli/             # Daemon-aware CLI binary (`koyuki`)
+    ├── koyuki-cli/             # Daemon-aware CLI binary (`koyuki`)
+    └── koyuki-ffi/             # UniFFI bindings (`KoyukiMobileNode`) untuk Android Kotlin
 ```
 
 ---
 
-## Quick Start (`v0.2`)
+## Quick Start (`v0.3`)
 
 ```bash
 # Build & test seluruh workspace
