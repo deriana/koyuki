@@ -1,0 +1,22 @@
+[package]
+name = "koyuki-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "CLI for the Koyuki core P2P engine"
+
+[[bin]]
+name = "koyuki"
+path = "src/main.rs"
+
+[dependencies]
+koyuki-core.workspace = true
+koyuki-proto.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+qrcode.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
