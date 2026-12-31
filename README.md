@@ -53,7 +53,8 @@ Repo ini **secara tegas hanya mengurus fondasi konektivitas & identitas perangka
 koyuki/
 ├── assets/logo/koyuki.svg      # Icon resmi Koyuki Core
 ├── docs/
-│   ├── PRD.md                  # Product Requirements Document
+│   ├── PRD.md                  # Product Requirements Document (`koyuki` core)
+│   ├── ECOSYSTEM.md            # Master Blueprint 9 Produk & Roadmap 6 Bulan
 │   ├── PROTOCOL.md             # Spesifikasi P2P wire protocol & Local IPC API
 │   └── ANDROID.md              # Panduan build .so & Kotlin bindings (UniFFI)
 ├── deploy/
@@ -111,11 +112,16 @@ Untuk integrasi dari repo lain (`koyukishell`, `koyukistudy`, `koyukiwatch`, ata
 
 ## Koyuki Ecosystem
 
+Lihat blueprint lengkap & roadmap 6 bulan di [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+
 | Project | Description |
 | --- | --- |
 | **[Koyuki](https://github.com/deriana/koyuki)** | Core Rust P2P multi-device networking & channel multiplexer *(this repo)* |
+| **[KoyukiMobile](https://github.com/deriana/koyukimobile)** | Android P2P companion app embedding `koyuki-ffi` |
+| **KoyukiBridge** *(planned)* | 24/7 full remote, file/photo explorer, clipboard/Auto-OTP, Koyuki Drop & WoL |
 | **[Koyuki Shell](https://github.com/deriana/koyukishell)** | Hyprland desktop shell built with Quickshell |
 | **[KoyukiPlay](https://github.com/deriana/koyukiplay)** | Native C++20 media playback & SIMD audio DSP engine |
 | **[KoyukiWatch](https://github.com/deriana/koyukiwatch)** | Local & multi-source desktop media app |
-| **[KoyukiPet](https://github.com/deriana/koyukipet)** | Live2D AI desktop companion |
+| **[KoyukiPet](https://github.com/deriana/koyukipet)** | Live2D AI desktop companion (Ollama, vector memory, TTS & tool plugins) |
 | **[KoyukiStudy](https://github.com/deriana/koyukistudy-fe)** · **[API](https://github.com/deriana/koyukistudy-be)** | Offline-first JLPT Japanese study app with Live2D AI sensei & VOICEVOX |
+| **KoyukiRead** *(planned)* | Manga, Light Novel & VN reader with MangaOCR & OpenJLPT SRS mining |
