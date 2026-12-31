@@ -54,7 +54,7 @@ koyuki/
 ├── assets/logo/koyuki.svg      # Icon resmi Koyuki Core
 ├── docs/
 │   ├── PRD.md                  # Product Requirements Document (`koyuki` core)
-│   ├── ECOSYSTEM.md            # Master Blueprint 9 Produk & Roadmap 6 Bulan
+│   ├── ECOSYSTEM.md            # Master Blueprint 10 Produk & Roadmap 6 Bulan
 │   ├── PROTOCOL.md             # Spesifikasi P2P wire protocol & Local IPC API
 │   └── ANDROID.md              # Panduan build .so & Kotlin bindings (UniFFI)
 ├── deploy/
@@ -125,3 +125,4 @@ Lihat blueprint lengkap & roadmap 6 bulan di [docs/ECOSYSTEM.md](docs/ECOSYSTEM.
 | **[KoyukiPet](https://github.com/deriana/koyukipet)** | Live2D AI desktop companion (Ollama, vector memory, TTS & tool plugins) |
 | **[KoyukiStudy](https://github.com/deriana/koyukistudy-fe)** · **[API](https://github.com/deriana/koyukistudy-be)** | Offline-first JLPT Japanese study app with Live2D AI sensei & VOICEVOX |
 | **KoyukiRead** *(planned)* | Manga, Light Novel & VN reader with MangaOCR & OpenJLPT SRS mining |
+| **KoyukiGame** *(planned)* | Unified gaming hub (Steam, Epic, Ubisoft, GOG, local/VN) with P2P save sync & Game Mode |

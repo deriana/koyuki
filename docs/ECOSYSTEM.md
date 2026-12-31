@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Final Repository Map (9 Products / 10 Git Repositories)
+## 1. Final Repository Map (10 Products / 11 Git Repositories)
 
 | # | Product / Repo | Status | Stack | Responsibility |
 | :---: | :--- | :---: | :--- | :--- |
@@ -18,6 +18,7 @@
 | 7 | **[`koyukiwatch`](https://github.com/deriana/koyukiwatch)** | ✅ Live | Rust + Tauri v2 + React | **Desktop Media App** — anime, movies, series, music + cross-device handoff & 1-click subtitle mining to `koyukistudy` |
 | 8 | **[`koyukistudy-fe`](https://github.com/deriana/koyukistudy-fe)** · **[`-be`](https://github.com/deriana/koyukistudy-be)** | ✅ Live | React 19 + Go (Gin) + SQLite + OpenJLPT + VOICEVOX | **Offline-First JLPT Japanese Study** — SM-2 SRS, OpenJLPT dictionary, anime/song/manga sentence mining hub |
 | 9 | **`koyukiread`** | 🆕 **New Repo #2** | Rust + Tauri v2 + React | **Manga, Light Novel & VN Reader** — `.cbz`/`.epub`/`.pdf` + VN text overlay/hooker + GPU MangaOCR + OpenJLPT popup dictionary + 1-click SRS mining + mobile progress sync |
+| 10 | **`koyukigame`** | 🆕 **New Repo #3** | Rust + Tauri v2 + React | **Unified Gaming Hub (ala Playnite/Heroic)** — satukan library **Steam, Epic Games, Ubisoft Connect, GOG, game lokal & VN** di 1 tampilan + cover HD, playtime tracker, P2P save-file sync PC ↔ Laptop, remote launch dari HP, & auto Game Mode |
 
 ---
 
@@ -37,6 +38,7 @@
 | `koyuki.theme` | `koyukishell` → all apps | Wallpaper palette (`theme.json`) synchronization |
 | `koyuki.study` | `koyukistudy-be`, `koyukiwatch`, `koyukiread`, `koyukimobile` | SRS delta sync & 1-click sentence mining |
 | `koyuki.watch` | `koyukiwatch`, `koyukiplay`, `koyukimobile` | Media playback state & timestamp handoff |
+| `koyuki.game` | `koyukigame`, `koyukimobile`, `koyukishell`, `koyukipet` | Game launch/status, P2P save-file sync, & auto Game Mode (DND/click-through) |
 
 ---
 
@@ -70,16 +72,17 @@
 ### Month 5 — `koyukiread` (Desktop + Mobile Read Tab)
 - Build **`koyukiread`** (Rust + Tauri v2 + React): `.cbz`/`.epub`/`.pdf` reader, GPU MangaOCR via `koyuki`, instant OpenJLPT dictionary lookup, 1-click SRS mining, and synced reading progress to `koyukimobile`.
 
-### Month 6 — VN Overlay, Hardening & Long-Term Reliability
+### Month 6 — `koyukigame`, VN Overlay, Hardening & Long-Term Reliability
+- Build **`koyukigame`** v0.1: auto-detect & unify Steam, Epic Games, Ubisoft Connect, GOG, and local/VN libraries + cover art + playtime tracker + P2P save-file sync + auto Game Mode (`koyukishell` DND / `koyukipet` click-through).
 - Visual Novel text overlay/hooker mode in `koyukiread`.
 - **`koyuki backup`** (encrypted scheduled backup of SQLite databases to PC disk) & **`koyuki doctor`** (cross-device health diagnostics).
-- Context-aware automation rules (auto-DND when watching, charge+LAN auto-backup/sync, lock-screen media pause).
+- Context-aware automation rules (auto-DND when watching/gaming, charge+LAN auto-backup/sync, lock-screen media pause).
 
 ---
 
-## 4. High-Impact Upgrades (Within the 9 Core Products)
+## 4. High-Impact Upgrades (Within the 10 Core Products)
 
-Upgrade bernilai tinggi yang masuk langsung ke 9 produk inti (tanpa perlu menambah repo baru):
+Upgrade bernilai tinggi yang masuk langsung ke 10 produk inti (tanpa perlu menambah repo baru):
 
 1. **Full Voice Mode & Real-Time Japanese *Kaiwa*:** tambahkan local STT (`whisper.cpp` / Faster-Whisper) di GPU PC berpasangan dengan TTS `koyukipet` (VOICEVOX / GPT-SoVITS) agar bisa ngobrol suara natural dari headset HP (`koyukimobile`) maupun hotkey Hyprland.
 2. **Screen-Aware Vision Companion:** hubungkan remote screenshot (`koyukibridge`) + share screenshot HP ke Vision LLM lokal (Ollama `qwen2.5-vl` / `gemma3`) untuk bantu baca error terminal, dialog VN, atau halaman manga langsung dari layar.
@@ -95,16 +98,16 @@ Upgrade bernilai tinggi yang masuk langsung ke 9 produk inti (tanpa perlu menamb
 - **Weeks 3–4:** Full Remote (`Live Peek`, Virtual Touchpad/Media Remote, App Launcher, Notif Mirror, WoL, LAN Auto-Backup HP → PC).
 - **Weeks 5–6:** Connect `koyukipet` (AI + Vector Memory + Voice STT/TTS + Vision) to `koyukid` & `koyukimobile`.
 - **Weeks 7–8:** Integrate `koyukishell`, `koyukiwatch`, `koyukiplay`, `koyukistudy` (theme sync, immersion tracker, 1-click mine, mobile SRS).
-- **Weeks 9–12:** Build `koyukiread` (Manga/LN/VN + MangaOCR + OpenJLPT) + `koyuki backup`, `koyuki doctor`, `koyuki update`, & hardening.
+- **Weeks 9–10:** Build `koyukiread` (Manga/LN/VN + MangaOCR + OpenJLPT).
+- **Weeks 11–12:** Build `koyukigame` (Unified Steam/Epic/Ubisoft/GOG/VN Gaming Hub + P2P save sync + Game Mode) + `koyuki backup`, `koyuki doctor`, `koyuki update`, & hardening.
 
 ---
 
 ## 6. Optional Future Expansion Ideas (Post-Core Backlog)
 
-Hanya dipertimbangkan **setelah 9 produk inti stabil**:
+Hanya dipertimbangkan **setelah 10 produk inti stabil**:
 - **`koyukivoice`** — Dedicated local AI Voice Lab (GPT-SoVITS dataset/model manager, Whisper STT, VOICEVOX/Kokoro unified server).
 - **`koyukinote` / `koyukivault`** — Local-first encrypted notes, tasks, code snippets & personal `.env` vault ter-sync P2P + RAG `koyukipet`.
 - **`koyukilife`** — Personal finance & habit tracker 100% privat (bisa input lewat suara/chat ke Koyuki AI).
 - **`koyukiops`** — Personal DevOps/homelab/VPS/Docker monitor dengan alert ke `koyukishell` & `koyukimobile`.
-- **`koyukigame`** — Non-Steam game & Visual Novel launcher dengan **P2P Save-File Sync** antar PC Windows ↔ Laptop Linux.
 
