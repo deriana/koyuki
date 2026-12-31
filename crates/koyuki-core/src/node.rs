@@ -1,21 +1,25 @@
 //! Core P2P QUIC mesh node powered by `iroh` (non-VPN, NetBird-safe).
 
-use crate::storage::{KoyukiPaths, LocalIdentity, PeerStore};
+use crate::storage::{KoyukiPaths, LocalIdentity, NodeConfig, PeerStore};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use iroh::endpoint::{Connection, Incoming, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
+};
 use koyuki_proto::{
     ALPN_MAIN, ALPN_PAIR, BenchResult, DeviceMeta, Frame, MAX_MESSAGE_BYTES, PROTO_VERSION,
     PairRequest, PairResponse, PairingTicket, PeerRecord, PeerStatus, PongPayload, StreamKind,
     now_unix, validate_channel,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 /// Message received on a multiplexed `koyuki.*` channel from a trusted peer.
@@ -27,8 +31,46 @@ pub struct IncomingMessage {
     pub payload: Vec<u8>,
 }
 
+/// Live reachability snapshot for a paired peer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerPresence {
+    pub node_id: String,
+    pub state: String, // "online" | "offline"
+    pub path: String,  // "lan" | "direct_p2p" | "relay" | "unknown"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_addr: Option<String>,
+    pub last_seen_unix: u64,
+}
+
+impl PeerPresence {
+    pub fn offline(node_id: String) -> Self {
+        Self {
+            node_id,
+            state: "offline".into(),
+            path: "unknown".into(),
+            rtt_ms: None,
+            remote_addr: None,
+            last_seen_unix: 0,
+        }
+    }
+}
+
+/// Bi-directional QUIC byte stream opened on a `koyuki.*` channel.
+pub struct PeerByteStream {
+    pub remote_node_id: String,
+    pub remote_name: String,
+    pub channel: String,
+    pub meta: Vec<u8>,
+    pub send: SendStream,
+    pub recv: RecvStream,
+    /// Keeps the parent QUIC connection alive for the lifetime of this stream.
+    _conn: Connection,
+}
+
 /// Diagnostic result of a P2P ping.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PingReport {
     pub peer_name: String,
     pub peer_node_id: String,
@@ -38,7 +80,7 @@ pub struct PingReport {
 }
 
 /// Throughput result of a streaming benchmark.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchReport {
     pub peer_name: String,
     pub bytes_sent: u64,
@@ -53,6 +95,8 @@ struct PairingWindow {
     completed_tx: Option<oneshot::Sender<PeerRecord>>,
 }
 
+type StreamHandlerMap = HashMap<String, mpsc::Sender<PeerByteStream>>;
+
 /// Running Koyuki P2P node.
 #[derive(Clone)]
 pub struct KoyukiNode {
@@ -60,7 +104,10 @@ pub struct KoyukiNode {
     identity: LocalIdentity,
     peers: PeerStore,
     pairing: Arc<Mutex<Option<PairingWindow>>>,
+    presence: Arc<RwLock<BTreeMap<String, PeerPresence>>>,
+    presence_tx: broadcast::Sender<PeerPresence>,
     incoming_tx: broadcast::Sender<IncomingMessage>,
+    stream_handlers: Arc<RwLock<StreamHandlerMap>>,
 }
 
 impl KoyukiNode {
@@ -100,19 +147,52 @@ impl KoyukiNode {
             .secret_key(identity.secret_key.clone())
             .alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec()]);
 
-        let endpoint = builder.bind().await.context("failed to bind iroh QUIC endpoint")?;
+        let endpoint = builder
+            .bind()
+            .await
+            .context("failed to bind iroh QUIC endpoint")?;
         let (incoming_tx, _) = broadcast::channel(256);
+        let (presence_tx, _) = broadcast::channel(128);
 
         let node = Self {
             endpoint,
             identity,
             peers,
             pairing: Arc::new(Mutex::new(None)),
+            presence: Arc::new(RwLock::new(BTreeMap::new())),
+            presence_tx,
             incoming_tx,
+            stream_handlers: Arc::new(RwLock::new(HashMap::new())),
         };
 
         node.spawn_accept_loop();
         Ok(node)
+    }
+
+    /// Start a lightweight background loop probing trusted peers to keep presence fresh.
+    pub fn spawn_presence_loop(&self, interval: Duration) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                if node.endpoint.is_closed() {
+                    break;
+                }
+                for peer in node.peers.trusted_peers() {
+                    let n = node.clone();
+                    tokio::spawn(async move {
+                        match tokio::time::timeout(Duration::from_secs(3), n.ping(&peer.node_id))
+                            .await
+                        {
+                            Ok(Ok(_)) => {}
+                            _ => n.mark_offline(&peer.node_id),
+                        }
+                    });
+                }
+            }
+        });
     }
 
     /// Wait until the endpoint has discovered its home relay / network addresses.
@@ -122,6 +202,10 @@ impl KoyukiNode {
 
     pub fn node_id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    pub fn config(&self) -> &NodeConfig {
+        &self.identity.config
     }
 
     pub fn device_meta(&self) -> DeviceMeta {
@@ -140,8 +224,70 @@ impl KoyukiNode {
         self.incoming_tx.subscribe()
     }
 
+    pub fn subscribe_presence(&self) -> broadcast::Receiver<PeerPresence> {
+        self.presence_tx.subscribe()
+    }
+
+    /// Snapshot live presence of a peer (defaults to `offline` if never seen).
+    pub fn peer_presence(&self, node_id: &str) -> PeerPresence {
+        self.presence
+            .read()
+            .ok()
+            .and_then(|g| g.get(node_id).cloned())
+            .unwrap_or_else(|| PeerPresence::offline(node_id.to_string()))
+    }
+
+    /// Register an incoming handler for bi-directional `StreamKind::ByteStream` channels.
+    pub fn register_stream_channel(&self, channel: &str) -> Result<mpsc::Receiver<PeerByteStream>> {
+        validate_channel(channel)?;
+        let (tx, rx) = mpsc::channel(32);
+        let mut guard = self
+            .stream_handlers
+            .write()
+            .map_err(|_| anyhow!("stream_handlers lock poisoned"))?;
+        guard.insert(channel.to_string(), tx);
+        Ok(rx)
+    }
+
+    /// Remove a previously registered stream channel handler.
+    pub fn unregister_stream_channel(&self, channel: &str) {
+        if let Ok(mut guard) = self.stream_handlers.write() {
+            guard.remove(channel);
+        }
+    }
+
+    /// Open a bi-directional byte stream on `channel` with optional framing `meta` bytes.
+    pub async fn open_byte_stream(
+        &self,
+        peer_query: &str,
+        channel: &str,
+        meta: Vec<u8>,
+    ) -> Result<PeerByteStream> {
+        validate_channel(channel)?;
+        let (peer, conn) = self.connect_trusted(peer_query).await?;
+        let (mut send, recv) = conn.open_bi().await?;
+        let header = Frame {
+            kind: StreamKind::ByteStream,
+            channel: channel.to_string(),
+            payload: meta.clone(),
+        };
+        send.write_all(&header.encode()?).await?;
+        Ok(PeerByteStream {
+            remote_node_id: peer.node_id,
+            remote_name: peer.name,
+            channel: channel.to_string(),
+            meta,
+            send,
+            recv,
+            _conn: conn,
+        })
+    }
+
     /// Open a single-use short-lived pairing window and return the encoded `koyuki1:...` ticket.
-    pub fn create_pair_ticket(&self, ttl_secs: u64) -> Result<(String, oneshot::Receiver<PeerRecord>)> {
+    pub fn create_pair_ticket(
+        &self,
+        ttl_secs: u64,
+    ) -> Result<(String, oneshot::Receiver<PeerRecord>)> {
         let secret_bytes = SecretKey::generate().to_bytes();
         let pair_secret = URL_SAFE_NO_PAD.encode(secret_bytes);
         let expires_at_unix = now_unix().saturating_add(ttl_secs);
@@ -162,7 +308,10 @@ impl KoyukiNode {
 
         let (tx, rx) = oneshot::channel();
         {
-            let mut guard = self.pairing.lock().map_err(|_| anyhow!("pairing lock poisoned"))?;
+            let mut guard = self
+                .pairing
+                .lock()
+                .map_err(|_| anyhow!("pairing lock poisoned"))?;
             *guard = Some(PairingWindow {
                 secret: pair_secret,
                 expires_at_unix,
@@ -207,6 +356,7 @@ impl KoyukiNode {
 
         let resp_bytes = recv.read_to_end(MAX_MESSAGE_BYTES).await?;
         let resp: PairResponse = serde_json::from_slice(&resp_bytes)?;
+        let (path, remote_addr) = describe_connection_path(&conn);
         conn.close(0u32.into(), b"pair done");
 
         if !resp.accepted {
@@ -222,6 +372,7 @@ impl KoyukiNode {
         self.peers.upsert_trusted(inviter_record.clone())?;
         self.peers
             .merge_roster(resp.roster, &self.node_id().to_string())?;
+        self.record_online(&inviter_record.node_id, path, None, Some(remote_addr));
 
         Ok(inviter_record)
     }
@@ -267,12 +418,19 @@ impl KoyukiNode {
         let _pong: PongPayload = serde_json::from_slice(&resp_bytes)?;
 
         let (path, remote_addr) = describe_connection_path(&conn);
+        let rtt_ms = elapsed.as_secs_f64() * 1000.0;
+        self.record_online(
+            &peer.node_id,
+            path.clone(),
+            Some(rtt_ms),
+            Some(remote_addr.clone()),
+        );
         conn.close(0u32.into(), b"ping done");
 
         Ok(PingReport {
             peer_name: peer.name,
             peer_node_id: peer.node_id,
-            rtt_ms: elapsed.as_secs_f64() * 1000.0,
+            rtt_ms,
             path,
             remote_addr,
         })
@@ -284,7 +442,6 @@ impl KoyukiNode {
         let started = Instant::now();
 
         let (mut send, mut recv) = conn.open_bi().await?;
-        // Header frame with empty payload followed by raw streaming bytes
         let header = Frame {
             kind: StreamKind::Bench,
             channel: "koyuki.core.bench".into(),
@@ -304,7 +461,8 @@ impl KoyukiNode {
         let resp_bytes = recv.read_to_end(64 * 1024).await?;
         let elapsed = started.elapsed();
         let result: BenchResult = serde_json::from_slice(&resp_bytes)?;
-        let (path, _) = describe_connection_path(&conn);
+        let (path, remote_addr) = describe_connection_path(&conn);
+        self.record_online(&peer.node_id, path.clone(), None, Some(remote_addr));
         conn.close(0u32.into(), b"bench done");
 
         let secs = elapsed.as_secs_f64().max(0.000_001);
@@ -320,9 +478,14 @@ impl KoyukiNode {
     }
 
     /// Send a framed control/event message on `channel` to a trusted peer.
-    pub async fn send_message(&self, peer_query: &str, channel: &str, payload: Vec<u8>) -> Result<()> {
+    pub async fn send_message(
+        &self,
+        peer_query: &str,
+        channel: &str,
+        payload: Vec<u8>,
+    ) -> Result<()> {
         validate_channel(channel)?;
-        let (_peer, conn) = self.connect_trusted(peer_query).await?;
+        let (peer, conn) = self.connect_trusted(peer_query).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
         let frame = Frame {
             kind: StreamKind::Message,
@@ -331,8 +494,9 @@ impl KoyukiNode {
         };
         send.write_all(&frame.encode()?).await?;
         send.finish()?;
-        // Wait for minimal 1-byte ACK so delivery is confirmed before closing
         let _ = recv.read_to_end(64).await;
+        let (path, remote_addr) = describe_connection_path(&conn);
+        self.record_online(&peer.node_id, path, None, Some(remote_addr));
         conn.close(0u32.into(), b"msg done");
         Ok(())
     }
@@ -340,9 +504,50 @@ impl KoyukiNode {
     /// Revoke a peer locally and best-effort push the tombstone to other trusted peers.
     pub async fn revoke_and_broadcast(&self, peer_query: &str) -> Result<PeerRecord> {
         let revoked = self.peers.revoke(peer_query)?;
+        self.mark_offline(&revoked.node_id);
         let roster = self.peers.list();
         self.broadcast_roster(roster).await;
         Ok(revoked)
+    }
+
+    fn record_online(
+        &self,
+        node_id: &str,
+        path: String,
+        rtt_ms: Option<f64>,
+        remote_addr: Option<String>,
+    ) {
+        let snapshot = PeerPresence {
+            node_id: node_id.to_string(),
+            state: "online".into(),
+            path,
+            rtt_ms,
+            remote_addr,
+            last_seen_unix: now_unix(),
+        };
+        if let Ok(mut guard) = self.presence.write() {
+            guard.insert(node_id.to_string(), snapshot.clone());
+        }
+        let _ = self.presence_tx.send(snapshot);
+    }
+
+    fn mark_offline(&self, node_id: &str) {
+        let changed = if let Ok(mut guard) = self.presence.write() {
+            let prev = guard.get(node_id).cloned();
+            let was_online = prev
+                .as_ref()
+                .map(|p| p.state == "online")
+                .unwrap_or(false);
+            let mut next = prev.unwrap_or_else(|| PeerPresence::offline(node_id.to_string()));
+            next.state = "offline".into();
+            guard.insert(node_id.to_string(), next.clone());
+            if was_online { Some(next) } else { None }
+        } else {
+            None
+        };
+        if let Some(ev) = changed {
+            let _ = self.presence_tx.send(ev);
+        }
     }
 
     async fn broadcast_roster(&self, roster: Vec<PeerRecord>) {
@@ -350,10 +555,11 @@ impl KoyukiNode {
             Ok(p) => p,
             Err(_) => return,
         };
+        let mut handles = Vec::new();
         for peer in self.peers.trusted_peers() {
             let node = self.clone();
             let data = payload.clone();
-            tokio::spawn(async move {
+            handles.push(tokio::spawn(async move {
                 let addr = match build_endpoint_addr(
                     &peer.node_id,
                     peer.relay_url.as_deref(),
@@ -362,9 +568,11 @@ impl KoyukiNode {
                     Ok(a) => a,
                     Err(_) => return,
                 };
-                if let Ok(Ok(conn)) =
-                    tokio::time::timeout(Duration::from_secs(3), node.endpoint.connect(addr, ALPN_MAIN))
-                        .await
+                if let Ok(Ok(conn)) = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    node.endpoint.connect(addr, ALPN_MAIN),
+                )
+                .await
                     && let Ok((mut send, mut recv)) = conn.open_bi().await
                 {
                     let frame = Frame {
@@ -375,11 +583,15 @@ impl KoyukiNode {
                     if let Ok(encoded) = frame.encode() {
                         let _ = send.write_all(&encoded).await;
                         let _ = send.finish();
-                        let _ = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64)).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64))
+                            .await;
                     }
                     conn.close(0u32.into(), b"roster done");
                 }
-            });
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
         }
     }
 
@@ -423,11 +635,15 @@ impl KoyukiNode {
             return Ok(());
         }
 
+        let rid_str = remote_id.to_string();
+        let (path, remote_addr) = describe_connection_path(&conn);
+        self.record_online(&rid_str, path, None, Some(remote_addr));
+
         let peer_name = self
             .peers
-            .resolve(&remote_id.to_string())
+            .resolve(&rid_str)
             .map(|p| p.name)
-            .unwrap_or_else(|| remote_id.to_string());
+            .unwrap_or_else(|| rid_str.clone());
 
         loop {
             let (send, recv) = match conn.accept_bi().await {
@@ -435,10 +651,14 @@ impl KoyukiNode {
                 Err(_) => break,
             };
             let node = self.clone();
-            let rid = remote_id.to_string();
+            let rid = rid_str.clone();
             let pname = peer_name.clone();
+            let conn_clone = conn.clone();
             tokio::spawn(async move {
-                if let Err(err) = node.handle_stream(send, recv, rid, pname).await {
+                if let Err(err) = node
+                    .handle_stream(conn_clone, send, recv, rid, pname)
+                    .await
+                {
                     debug!("stream error: {err:#}");
                 }
             });
@@ -451,7 +671,6 @@ impl KoyukiNode {
         let req_bytes = recv.read_to_end(MAX_MESSAGE_BYTES).await?;
         let req: PairRequest = serde_json::from_slice(&req_bytes)?;
 
-        // Verify the claimed joiner node_id matches the TLS-authenticated QUIC remote_id
         if req.joiner.node_id != remote_id.to_string() {
             let resp = PairResponse {
                 accepted: false,
@@ -498,6 +717,8 @@ impl KoyukiNode {
 
         let record = PeerRecord::trusted_from_meta(req.joiner, req.relay_url, req.direct_addrs);
         self.peers.upsert_trusted(record.clone())?;
+        let (path, remote_addr) = describe_connection_path(&conn);
+        self.record_online(&record.node_id, path, None, Some(remote_addr));
         info!(peer = %record.name, node_id = %record.node_id, "paired new device");
 
         let roster = self.peers.list();
@@ -520,20 +741,18 @@ impl KoyukiNode {
             node.broadcast_roster(roster).await;
         });
 
-        // Keep the QUIC connection alive until the joiner finishes reading PairResponse and closes it
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
-
         Ok(())
     }
 
     async fn handle_stream(
         &self,
-        mut send: iroh::endpoint::SendStream,
-        mut recv: iroh::endpoint::RecvStream,
+        conn: Connection,
+        mut send: SendStream,
+        mut recv: RecvStream,
         remote_id: String,
         peer_name: String,
     ) -> Result<()> {
-        // Read fixed header prefix: version(1) + kind(1) + chan_len(2)
         let mut prefix = [0u8; 4];
         recv.read_exact(&mut prefix).await?;
         if prefix[0] != PROTO_VERSION {
@@ -608,8 +827,28 @@ impl KoyukiNode {
                 send.finish()?;
             }
             StreamKind::ByteStream => {
-                // Reserved for Phase 2 Local IPC stream forwarding
-                send.finish()?;
+                let handler = self
+                    .stream_handlers
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(&channel).cloned());
+                if let Some(tx) = handler {
+                    let stream = PeerByteStream {
+                        remote_node_id: remote_id,
+                        remote_name: peer_name,
+                        channel,
+                        meta: payload,
+                        send,
+                        recv,
+                        _conn: conn,
+                    };
+                    if tx.send(stream).await.is_err() {
+                        debug!("stream handler receiver dropped");
+                    }
+                } else {
+                    debug!(channel = %channel, "no registered stream handler for incoming ByteStream");
+                    send.finish()?;
+                }
             }
         }
         Ok(())
@@ -639,7 +878,10 @@ fn build_endpoint_addr(
 
 fn describe_connection_path(conn: &Connection) -> (String, String) {
     let paths = conn.paths();
-    let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
+    let selected = paths
+        .iter()
+        .find(|p| p.is_selected())
+        .or_else(|| paths.iter().next());
     let Some(p) = selected else {
         return ("unknown".into(), "-".into());
     };
@@ -661,9 +903,7 @@ fn is_private_or_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
         }
     }
 }

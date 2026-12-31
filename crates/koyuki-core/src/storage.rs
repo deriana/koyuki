@@ -1,4 +1,4 @@
-//! Local identity, configuration, and peer registry storage for Koyuki.
+//! Local identity, configuration, IPC token, and peer registry storage for Koyuki.
 
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+
+/// Default localhost HTTP/WS IPC bind address for `koyukid`.
+pub const DEFAULT_IPC_ADDR: &str = "127.0.0.1:7331";
 
 /// Resolved filesystem paths for local Koyuki state.
 #[derive(Debug, Clone)]
@@ -61,6 +64,57 @@ impl KoyukiPaths {
     pub fn peers_file(&self) -> PathBuf {
         self.root.join("peers.json")
     }
+
+    pub fn ipc_token_file(&self) -> PathBuf {
+        self.root.join("ipc.token")
+    }
+
+    /// Unix domain socket path on Linux/macOS (`$XDG_RUNTIME_DIR/koyukid.sock` when no custom KOYUKI_HOME).
+    pub fn ipc_socket_file(&self) -> PathBuf {
+        if std::env::var("KOYUKI_HOME")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return self.root.join("koyukid.sock");
+        }
+        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR")
+            && !runtime_dir.trim().is_empty()
+        {
+            return PathBuf::from(runtime_dir).join("koyukid.sock");
+        }
+        self.root.join("koyukid.sock")
+    }
+
+    /// Load existing local IPC bearer token or generate a new 32-byte secret (`0600` on Unix).
+    pub fn load_or_create_ipc_token(&self) -> Result<String> {
+        self.ensure_dir()?;
+        let path = self.ipc_token_file();
+        if path.exists() {
+            let token = fs::read_to_string(&path)?.trim().to_string();
+            if !token.is_empty() {
+                return Ok(token);
+            }
+        }
+        let token = URL_SAFE_NO_PAD.encode(SecretKey::generate().to_bytes());
+        write_atomic(&path, token.as_bytes(), true)?;
+        Ok(token)
+    }
+
+    pub fn load_ipc_token(&self) -> Result<String> {
+        let path = self.ipc_token_file();
+        let token = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read IPC token {}", path.display()))?
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            return Err(anyhow!("IPC token file is empty"));
+        }
+        Ok(token)
+    }
+}
+
+fn default_ipc_addr() -> String {
+    DEFAULT_IPC_ADDR.to_string()
 }
 
 /// Local node configuration persisted in `config.toml`.
@@ -71,6 +125,8 @@ pub struct NodeConfig {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
+    #[serde(default = "default_ipc_addr")]
+    pub ipc_addr: String,
 }
 
 impl NodeConfig {
@@ -80,6 +136,7 @@ impl NodeConfig {
             name: resolved_name,
             capabilities,
             relay_url: None,
+            ipc_addr: default_ipc_addr(),
         }
     }
 
@@ -139,9 +196,10 @@ impl LocalIdentity {
             cfg
         };
 
-        // Ensure peers.json exists
+        // Ensure peers.json and ipc.token exist
         let peers = PeerStore::load_or_create(paths.peers_file())?;
         peers.save()?;
+        let _ = paths.load_or_create_ipc_token()?;
 
         Ok(Self { secret_key, config })
     }
@@ -298,18 +356,13 @@ fn find_peer_key(peers: &BTreeMap<String, PeerRecord>, query: &str) -> Option<St
     if peers.contains_key(q) {
         return Some(q.to_string());
     }
-    // Exact name match (case-insensitive)
     if let Some((k, _)) = peers
         .iter()
         .find(|(_, v)| v.name.eq_ignore_ascii_case(q))
     {
         return Some(k.clone());
     }
-    // Unique NodeId prefix match
-    let matches: Vec<&String> = peers
-        .keys()
-        .filter(|k| k.starts_with(q))
-        .collect();
+    let matches: Vec<&String> = peers.keys().filter(|k| k.starts_with(q)).collect();
     if matches.len() == 1 {
         return Some(matches[0].clone());
     }
