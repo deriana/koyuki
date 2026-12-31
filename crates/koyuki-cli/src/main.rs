@@ -1,8 +1,9 @@
-//! `koyuki` — CLI for the Koyuki Core P2P engine.
+//! `koyuki` — CLI for the Koyuki Core P2P engine (daemon-aware with standalone fallback).
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
 use koyuki_core::{KoyukiNode, KoyukiPaths, LocalIdentity, PeerStore};
+use koyuki_ipc::IpcClient;
 use koyuki_proto::PeerStatus;
 use qrcode::QrCode;
 use qrcode::render::unicode;
@@ -36,6 +37,8 @@ enum Commands {
     },
     /// Show this device's NodeId, name, and config directory.
     Id,
+    /// Show live status of the running `koyukid` daemon.
+    Status,
     /// Open a temporary pairing window and display a QR code + invite ticket.
     Pair {
         /// Ticket lifetime in seconds.
@@ -47,7 +50,7 @@ enum Commands {
         /// Encoded invite ticket from `koyuki pair`.
         ticket: String,
     },
-    /// List all paired and revoked devices.
+    /// List all paired and revoked devices (live status when `koyukid` is running).
     Peers,
     /// Revoke a paired device by name or NodeId prefix.
     Revoke {
@@ -90,6 +93,32 @@ enum Commands {
     },
 }
 
+/// Try connecting to a running `koyukid` daemon over Local IPC.
+async fn try_daemon_client(paths: &KoyukiPaths) -> Option<IpcClient> {
+    let client = IpcClient::from_paths(paths).ok()?;
+    if client.self_info().await.is_ok() {
+        Some(client)
+    } else {
+        None
+    }
+}
+
+fn print_qr_and_ticket(ticket: &str, ttl: u64) {
+    if let Ok(code) = QrCode::new(ticket.as_bytes()) {
+        let rendered = code
+            .render::<unicode::Dense1x2>()
+            .dark_color(unicode::Dense1x2::Light)
+            .light_color(unicode::Dense1x2::Dark)
+            .quiet_zone(true)
+            .build();
+        println!("\n{rendered}\n");
+    }
+    println!("Invite ticket (valid for {ttl}s, single-use):\n");
+    println!("  {ticket}\n");
+    println!("Run on the new device:");
+    println!("  koyuki join '{ticket}'\n");
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -109,9 +138,10 @@ async fn main() -> Result<()> {
         } => {
             let id = LocalIdentity::init(&paths, name, capabilities, force)?;
             println!("Initialized Koyuki device:");
-            println!("  Name    : {}", id.config.name);
-            println!("  NodeId  : {}", id.node_id());
-            println!("  Config  : {}", paths.root.display());
+            println!("  Name      : {}", id.config.name);
+            println!("  NodeId    : {}", id.node_id());
+            println!("  IPC Addr  : {}", id.config.ipc_addr);
+            println!("  Config    : {}", paths.root.display());
         }
         Commands::Id => {
             let id = LocalIdentity::load(&paths)?;
@@ -119,27 +149,46 @@ async fn main() -> Result<()> {
             println!("OS           : {}", id.device_meta().os.as_str());
             println!("NodeId       : {}", id.node_id());
             println!("Capabilities : {:?}", id.config.capabilities);
+            println!("IPC Addr     : {}", id.config.ipc_addr);
             println!("Config Dir   : {}", paths.root.display());
         }
+        Commands::Status => {
+            let client = IpcClient::from_paths(&paths)?;
+            match client.self_info().await {
+                Ok(info) => {
+                    println!("Daemon       : running");
+                    println!("Name         : {}", info.meta.name);
+                    println!("OS           : {}", info.meta.os.as_str());
+                    println!("NodeId       : {}", info.meta.node_id);
+                    println!(
+                        "Relay        : {}",
+                        info.relay_url.as_deref().unwrap_or("none")
+                    );
+                    println!("IPC Endpoint : http://{}", info.ipc_addr);
+                    println!("Trusted Peers: {}", info.trusted_peers);
+                    if !info.direct_addrs.is_empty() {
+                        println!("Direct Addrs : {}", info.direct_addrs.join(", "));
+                    }
+                }
+                Err(_) => {
+                    println!("Daemon       : stopped");
+                    println!("Start it with: koyukid");
+                }
+            }
+        }
         Commands::Pair { ttl } => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                let resp = client.pair(ttl).await?;
+                print_qr_and_ticket(&resp.ticket, resp.expires_in_secs);
+                println!("Pairing window active in running `koyukid` daemon.");
+                return Ok(());
+            }
+
             let node = KoyukiNode::start(&paths).await?;
             println!("Connecting to iroh relay/network...");
             node.wait_online().await;
             let (ticket, paired_rx) = node.create_pair_ticket(ttl)?;
-
-            if let Ok(code) = QrCode::new(ticket.as_bytes()) {
-                let rendered = code
-                    .render::<unicode::Dense1x2>()
-                    .dark_color(unicode::Dense1x2::Light)
-                    .light_color(unicode::Dense1x2::Dark)
-                    .quiet_zone(true)
-                    .build();
-                println!("\n{rendered}\n");
-            }
-            println!("Invite ticket (valid for {ttl}s, single-use):\n");
-            println!("  {ticket}\n");
-            println!("Run on the new device:");
-            println!("  koyuki join '{ticket}'\n");
+            print_qr_and_ticket(&ticket, ttl);
             println!("Waiting for device to join (Ctrl+C to cancel)...");
 
             tokio::select! {
@@ -159,6 +208,17 @@ async fn main() -> Result<()> {
             node.shutdown().await;
         }
         Commands::Join { ticket } => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                let peer = client.join(&ticket).await?;
+                println!(
+                    "Joined Koyuki ecosystem via '{}' ({}) [{}] (through koyukid)",
+                    peer.name,
+                    peer.os.as_str(),
+                    short_id(&peer.node_id)
+                );
+                return Ok(());
+            }
+
             let node = KoyukiNode::start(&paths).await?;
             println!("Connecting to inviter over P2P...");
             node.wait_online().await;
@@ -172,6 +232,41 @@ async fn main() -> Result<()> {
             node.shutdown().await;
         }
         Commands::Peers => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                let peers = client.peers().await?;
+                if peers.is_empty() {
+                    println!("No peers paired yet. Run `koyuki pair` on one device and `koyuki join <ticket>` on another.");
+                    return Ok(());
+                }
+                println!(
+                    "{:<18} {:<9} {:<9} {:<9} {:<11} {:<9} NODE_ID",
+                    "NAME", "OS", "TRUST", "STATE", "PATH", "RTT"
+                );
+                println!("{}", "-".repeat(86));
+                for view in peers {
+                    let trust = match view.record.status {
+                        PeerStatus::Trusted => "trusted",
+                        PeerStatus::Revoked => "revoked",
+                    };
+                    let rtt = view
+                        .presence
+                        .rtt_ms
+                        .map(|v| format!("{v:.1}ms"))
+                        .unwrap_or_else(|| "-".into());
+                    println!(
+                        "{:<18} {:<9} {:<9} {:<9} {:<11} {:<9} {}",
+                        view.record.name,
+                        view.record.os.as_str(),
+                        trust,
+                        view.presence.state,
+                        view.presence.path,
+                        rtt,
+                        short_id(&view.record.node_id)
+                    );
+                }
+                return Ok(());
+            }
+
             let store = PeerStore::load_or_create(paths.peers_file())?;
             let peers = store.list();
             if peers.is_empty() {
@@ -199,6 +294,16 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Revoke { peer, broadcast } => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                let revoked = client.revoke(&peer).await?;
+                println!(
+                    "Revoked '{}' [{}] via koyukid and broadcast tombstone.",
+                    revoked.name,
+                    short_id(&revoked.node_id)
+                );
+                return Ok(());
+            }
+
             if broadcast {
                 let node = KoyukiNode::start(&paths).await?;
                 node.wait_online().await;
@@ -220,19 +325,31 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Ping { peer, count } => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                for seq in 1..=count {
+                    match client.ping(&peer).await {
+                        Ok(rep) => println!(
+                            "seq={seq} peer={} rtt={:.2}ms path={} addr={}",
+                            rep.peer_name, rep.rtt_ms, rep.path, rep.remote_addr
+                        ),
+                        Err(err) => println!("seq={seq} error={err:#}"),
+                    }
+                    if seq < count {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                }
+                return Ok(());
+            }
+
             let node = KoyukiNode::start(&paths).await?;
             node.wait_online().await;
             for seq in 1..=count {
                 match node.ping(&peer).await {
-                    Ok(rep) => {
-                        println!(
-                            "seq={seq} peer={} rtt={:.2}ms path={} addr={}",
-                            rep.peer_name, rep.rtt_ms, rep.path, rep.remote_addr
-                        );
-                    }
-                    Err(err) => {
-                        println!("seq={seq} error={err:#}");
-                    }
+                    Ok(rep) => println!(
+                        "seq={seq} peer={} rtt={:.2}ms path={} addr={}",
+                        rep.peer_name, rep.rtt_ms, rep.path, rep.remote_addr
+                    ),
+                    Err(err) => println!("seq={seq} error={err:#}"),
                 }
                 if seq < count {
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -241,10 +358,23 @@ async fn main() -> Result<()> {
             node.shutdown().await;
         }
         Commands::Bench { peer, mb } => {
-            let node = KoyukiNode::start(&paths).await?;
-            node.wait_online().await;
             let bytes = mb * 1024 * 1024;
             println!("Streaming {mb} MiB to '{peer}'...");
+            if let Some(client) = try_daemon_client(&paths).await {
+                let rep = client.bench(&peer, bytes).await?;
+                println!(
+                    "Sent {} MiB to {} in {} ms ({:.2} MiB/s) via {}",
+                    rep.bytes_sent / (1024 * 1024),
+                    rep.peer_name,
+                    rep.elapsed_ms,
+                    rep.throughput_mbps,
+                    rep.path
+                );
+                return Ok(());
+            }
+
+            let node = KoyukiNode::start(&paths).await?;
+            node.wait_online().await;
             let rep = node.bench(&peer, bytes).await?;
             println!(
                 "Sent {} MiB to {} in {} ms ({:.2} MiB/s) via {}",
@@ -261,6 +391,14 @@ async fn main() -> Result<()> {
             channel,
             message,
         } => {
+            if let Some(client) = try_daemon_client(&paths).await {
+                client
+                    .send_message(&peer, &channel, message.into_bytes())
+                    .await?;
+                println!("Delivered message on channel '{channel}' to '{peer}' (via koyukid).");
+                return Ok(());
+            }
+
             let node = KoyukiNode::start(&paths).await?;
             node.wait_online().await;
             node.send_message(&peer, &channel, message.into_bytes())

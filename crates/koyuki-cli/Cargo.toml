@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 koyuki-core.workspace = true
+koyuki-ipc.workspace = true
 koyuki-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true
