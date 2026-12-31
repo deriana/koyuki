@@ -1,1 +1,78 @@
-fn main() {}
+//! `koyukid` — Background P2P daemon for the Koyuki Ecosystem.
+
+use anyhow::Result;
+use clap::Parser;
+use koyuki_core::{KoyukiNode, KoyukiPaths, LocalIdentity};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "koyukid", version, about = "Koyuki Core P2P daemon (non-VPN)")]
+struct Args {
+    /// Automatically initialize device identity if not yet initialized.
+    #[arg(long)]
+    auto_init: bool,
+
+    /// Optional device name used with --auto-init.
+    #[arg(long)]
+    name: Option<String>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let args = Args::parse();
+    let paths = KoyukiPaths::detect()?;
+
+    if args.auto_init && !paths.identity_file().exists() {
+        let id = LocalIdentity::init(&paths, args.name, vec![], false)?;
+        info!(name = %id.config.name, node_id = %id.node_id(), "auto-initialized koyuki identity");
+    }
+
+    let node = KoyukiNode::start(&paths).await?;
+    info!("waiting for iroh relay / address discovery...");
+    node.wait_online().await;
+
+    let meta = node.device_meta();
+    let addr = node.endpoint_addr();
+    let relay = addr
+        .relay_urls()
+        .next()
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| "none".into());
+    let trusted_count = node.peers().trusted_peers().len();
+
+    info!(
+        name = %meta.name,
+        os = %meta.os.as_str(),
+        node_id = %meta.node_id,
+        relay = %relay,
+        trusted_peers = trusted_count,
+        "koyukid is online (pure P2P, non-VPN)"
+    );
+
+    let mut rx = node.subscribe_messages();
+    let log_task = tokio::spawn(async move {
+        while let Ok(msg) = rx.recv().await {
+            let preview = String::from_utf8_lossy(&msg.payload);
+            info!(
+                from = %msg.from_name,
+                channel = %msg.channel,
+                bytes = msg.payload.len(),
+                preview = %preview.chars().take(120).collect::<String>(),
+                "received channel message"
+            );
+        }
+    });
+
+    tokio::signal::ctrl_c().await?;
+    info!("shutting down koyukid...");
+    log_task.abort();
+    node.shutdown().await;
+    Ok(())
+}
