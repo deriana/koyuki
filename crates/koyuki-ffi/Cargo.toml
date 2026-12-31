@@ -1,0 +1,24 @@
+[package]
+name = "koyuki-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "UniFFI bindings (Android Kotlin / Swift / Python) for Koyuki Core P2P engine"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "koyuki_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+anyhow.workspace = true
+koyuki-core.workspace = true
+koyuki-proto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi.workspace = true

@@ -6,10 +6,11 @@ members = [
     "crates/koyuki-ipc",
     "crates/koyukid",
     "crates/koyuki-cli",
+    "crates/koyuki-ffi",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["Deryana <derana765@gmail.com>"]
@@ -38,3 +39,4 @@ tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uniffi = { version = "0.33", features = ["cli"] }
