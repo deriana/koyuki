@@ -3,12 +3,13 @@ resolver = "2"
 members = [
     "crates/koyuki-proto",
     "crates/koyuki-core",
+    "crates/koyuki-ipc",
     "crates/koyukid",
     "crates/koyuki-cli",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Deryana <derana765@gmail.com>"]
@@ -17,14 +18,19 @@ repository = "https://github.com/deriana/koyuki"
 [workspace.dependencies]
 koyuki-proto = { path = "crates/koyuki-proto" }
 koyuki-core = { path = "crates/koyuki-core" }
+koyuki-ipc = { path = "crates/koyuki-ipc" }
 
 anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
+futures-util = "0.3"
 iroh = "1.7"
 qrcode = "0.15"
 rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

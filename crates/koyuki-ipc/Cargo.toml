@@ -1,0 +1,22 @@
+[package]
+name = "koyuki-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Local IPC server (HTTP/WS + Unix Socket) and client SDK for koyukid"
+
+[dependencies]
+koyuki-core.workspace = true
+koyuki-proto.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
