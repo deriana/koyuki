@@ -901,8 +901,15 @@ fn describe_connection_path(conn: &Connection) -> (String, String) {
 
 fn is_private_or_loopback(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_cgnat
+        }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_or_loopback(IpAddr::V4(v4));
+            }
             v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
         }
     }

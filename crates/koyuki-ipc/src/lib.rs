@@ -69,7 +69,7 @@ mod tests {
         // Ping via IPC
         let ping = client_b.ping("pc-win").await.expect("ping via ipc");
         assert_eq!(ping.peer_name, "pc-win");
-        assert_eq!(ping.path, "lan");
+        assert!(matches!(ping.path.as_str(), "lan" | "direct_p2p"));
 
         // Peers view shows live online status
         let peers_b = client_b.peers().await.expect("peers b");

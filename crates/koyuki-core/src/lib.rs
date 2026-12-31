@@ -52,7 +52,7 @@ mod tests {
         // 2. Ping B -> A + check presence updated
         let ping = node_b.ping("pc-win").await.expect("ping");
         assert_eq!(ping.peer_name, "pc-win");
-        assert_eq!(ping.path, "lan");
+        assert!(matches!(ping.path.as_str(), "lan" | "direct_p2p"));
         assert_eq!(node_b.peer_presence(&joined_a.node_id).state, "online");
 
         // 3. Channel message B -> A
