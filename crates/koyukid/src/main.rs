@@ -1,8 +1,10 @@
-//! `koyukid` — Background P2P daemon for the Koyuki Ecosystem.
+//! `koyukid` — Background P2P daemon + Local IPC server for the Koyuki Ecosystem.
 
 use anyhow::Result;
 use clap::Parser;
 use koyuki_core::{KoyukiNode, KoyukiPaths, LocalIdentity};
+use koyuki_ipc::start_ipc_server;
+use std::time::Duration;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -16,6 +18,14 @@ struct Args {
     /// Optional device name used with --auto-init.
     #[arg(long)]
     name: Option<String>,
+
+    /// Override localhost HTTP/WS IPC bind address (default from config.toml, e.g. 127.0.0.1:7331).
+    #[arg(long)]
+    ipc_addr: Option<String>,
+
+    /// Presence probe interval in seconds (0 disables periodic probing).
+    #[arg(long, default_value_t = 30)]
+    presence_interval_secs: u64,
 }
 
 #[tokio::main]
@@ -38,6 +48,22 @@ async fn main() -> Result<()> {
     info!("waiting for iroh relay / address discovery...");
     node.wait_online().await;
 
+    let ipc_token = paths.load_or_create_ipc_token()?;
+    let ipc_bind = args
+        .ipc_addr
+        .unwrap_or_else(|| node.config().ipc_addr.clone());
+    let ipc_handle = start_ipc_server(
+        node.clone(),
+        ipc_token,
+        &ipc_bind,
+        Some(paths.ipc_socket_file()),
+    )
+    .await?;
+
+    if args.presence_interval_secs > 0 {
+        node.spawn_presence_loop(Duration::from_secs(args.presence_interval_secs));
+    }
+
     let meta = node.device_meta();
     let addr = node.endpoint_addr();
     let relay = addr
@@ -52,6 +78,7 @@ async fn main() -> Result<()> {
         os = %meta.os.as_str(),
         node_id = %meta.node_id,
         relay = %relay,
+        ipc = %ipc_handle.local_addr,
         trusted_peers = trusted_count,
         "koyukid is online (pure P2P, non-VPN)"
     );
@@ -73,6 +100,7 @@ async fn main() -> Result<()> {
     tokio::signal::ctrl_c().await?;
     info!("shutting down koyukid...");
     log_task.abort();
+    ipc_handle.shutdown();
     node.shutdown().await;
     Ok(())
 }

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Background P2P daemon for the Koyuki Ecosystem"
+description = "Background P2P daemon with Local IPC for the Koyuki Ecosystem"
 
 [[bin]]
 name = "koyukid"
@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 koyuki-core.workspace = true
+koyuki-ipc.workspace = true
 koyuki-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true
