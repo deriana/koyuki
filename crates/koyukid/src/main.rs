@@ -1,6 +1,6 @@
 //! `koyukid` — Background P2P daemon + Local IPC server for the Koyuki Ecosystem.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod tray;
 
 use anyhow::Result;
@@ -100,13 +100,13 @@ async fn main() -> Result<()> {
         }
     });
 
-    #[cfg(windows)]
-    let (tray_handle, mut tray_quit_rx) = match tray::spawn_windows_tray(node.clone()) {
+    #[cfg(any(windows, target_os = "linux"))]
+    let (tray_handle, mut tray_quit_rx) = match tray::spawn_tray(node.clone()).await {
         Some((h, rx)) => (Some(h), Some(rx)),
         None => (None, None),
     };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = async {
@@ -118,13 +118,13 @@ async fn main() -> Result<()> {
         } => {}
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     tokio::signal::ctrl_c().await?;
 
     info!("shutting down koyukid...");
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(h) = tray_handle {
-        h.shutdown();
+        h.shutdown().await;
     }
     log_task.abort();
     ipc_handle.shutdown();
