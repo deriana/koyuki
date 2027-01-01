@@ -14,9 +14,10 @@ if (-not (Test-Path $BinaryPath)) {
     exit 1
 }
 
-$action = New-ScheduledTaskAction -Execute $BinaryPath -Argument "--auto-init"
+# Run via headless conhost so koyukid stays hidden in the background without a console window.
+$action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless `"$BinaryPath`" --auto-init"
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "Koyuki Core P2P Daemon (non-VPN)" -Force
 Write-Host "Registered Windows Scheduled Task '$TaskName' pointing to $BinaryPath"
