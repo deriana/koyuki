@@ -1,5 +1,8 @@
 //! `koyukid` — Background P2P daemon + Local IPC server for the Koyuki Ecosystem.
 
+#[cfg(windows)]
+mod tray;
+
 use anyhow::Result;
 use clap::Parser;
 use koyuki_core::{KoyukiNode, KoyukiPaths, LocalIdentity};
@@ -97,8 +100,32 @@ async fn main() -> Result<()> {
         }
     });
 
+    #[cfg(windows)]
+    let (tray_handle, mut tray_quit_rx) = match tray::spawn_windows_tray(node.clone()) {
+        Some((h, rx)) => (Some(h), Some(rx)),
+        None => (None, None),
+    };
+
+    #[cfg(windows)]
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            if let Some(ref mut rx) = tray_quit_rx {
+                let _ = rx.await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
+
+    #[cfg(not(windows))]
     tokio::signal::ctrl_c().await?;
+
     info!("shutting down koyukid...");
+    #[cfg(windows)]
+    if let Some(h) = tray_handle {
+        h.shutdown();
+    }
     log_task.abort();
     ipc_handle.shutdown();
     node.shutdown().await;
