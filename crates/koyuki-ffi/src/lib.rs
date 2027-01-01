@@ -3,14 +3,14 @@
 
 use koyuki_core::{
     BenchReport, IncomingMessage, KoyukiNode, KoyukiPaths, LocalIdentity, NodeConfig,
-    PeerByteStream, PeerPresence, PingReport,
+    PeerByteStream, PeerPresence, PingReport, StreamChannel,
 };
 use koyuki_proto::{PeerRecord, PeerStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
-use tokio::sync::{Mutex as AsyncMutex, mpsc as tokio_mpsc};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 uniffi::setup_scaffolding!();
@@ -241,7 +241,7 @@ pub struct KoyukiMobileNode {
     rt: Runtime,
     node: KoyukiNode,
     event_task: Mutex<Option<JoinHandle<()>>>,
-    stream_channels: Mutex<HashMap<String, Arc<AsyncMutex<tokio_mpsc::Receiver<PeerByteStream>>>>>,
+    stream_channels: Mutex<HashMap<String, Arc<AsyncMutex<StreamChannel>>>>,
 }
 
 impl KoyukiMobileNode {

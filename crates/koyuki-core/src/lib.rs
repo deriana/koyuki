@@ -5,6 +5,7 @@ pub mod storage;
 
 pub use node::{
     BenchReport, IncomingMessage, KoyukiNode, PeerByteStream, PeerPresence, PingReport,
+    StreamChannel,
 };
 pub use storage::{DEFAULT_IPC_ADDR, KoyukiPaths, LocalIdentity, NodeConfig, PeerStore};
 
@@ -127,6 +128,53 @@ mod tests {
             .expect("read reply");
         assert_eq!(reply, b"received:262144");
         server_task.await.expect("server task");
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+    }
+
+    #[tokio::test]
+    async fn releasing_old_stream_registration_keeps_newer_one() {
+        let paths_a = temp_paths("reregister-a");
+        let paths_b = temp_paths("reregister-b");
+
+        LocalIdentity::init(&paths_a, Some("pc-win".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("hp-android".into()), vec![], true).expect("init b");
+
+        let node_a = KoyukiNode::start_local_only(&paths_a).await.expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b).await.expect("start b");
+
+        let (ticket, _rx) = node_a.create_pair_ticket(60).expect("ticket");
+        node_b.join_with_ticket(&ticket).await.expect("join");
+
+        let first = node_a.register_stream_channel("koyuki.fs").expect("first");
+        let mut second = node_a.register_stream_channel("koyuki.fs").expect("second");
+        drop(first);
+
+        let _out = node_b
+            .open_byte_stream("pc-win", "koyuki.fs", b"after-release".to_vec())
+            .await
+            .expect("open_byte_stream");
+        let stream = tokio::time::timeout(Duration::from_secs(5), second.recv())
+            .await
+            .expect("second registration never received the stream")
+            .expect("second registration was removed");
+        assert_eq!(stream.meta, b"after-release");
+
+        // Releasing the current registration does unregister the channel: the peer sees the
+        // stream end at once instead of waiting on a handler that is gone.
+        drop(second);
+        let mut orphan = node_b
+            .open_byte_stream("pc-win", "koyuki.fs", Vec::new())
+            .await
+            .expect("open orphan");
+        let reply = tokio::time::timeout(Duration::from_secs(5), orphan.recv.read_to_end(16))
+            .await
+            .expect("unregistered channel must end the stream")
+            .expect("read orphan");
+        assert!(reply.is_empty());
 
         node_a.shutdown().await;
         node_b.shutdown().await;

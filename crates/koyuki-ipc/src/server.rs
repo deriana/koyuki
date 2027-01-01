@@ -538,15 +538,15 @@ async fn ws_accept_stream(
     if let Err(r) = check_auth(&headers, &query, &state.token) {
         return r;
     }
-    let mut rx = match state.node.register_stream_channel(&channel) {
-        Ok(rx) => rx,
+    // Unregisters itself when dropped, without touching a newer accept on the same channel.
+    let mut registration = match state.node.register_stream_channel(&channel) {
+        Ok(registration) => registration,
         Err(err) => return err_response(StatusCode::BAD_REQUEST, err),
     };
-    let node = state.node.clone();
     ws.on_upgrade(move |mut socket| async move {
         // Wait for one incoming QUIC ByteStream on this channel, notify consumer, then bridge it.
         tokio::select! {
-            Some(stream) = rx.recv() => {
+            Some(stream) = registration.recv() => {
                 let notice = StreamOpenNotice {
                     event: "stream_open".into(),
                     from_node_id: stream.remote_node_id.clone(),
@@ -562,7 +562,6 @@ async fn ws_accept_stream(
             }
             _ = socket.recv() => {}
         }
-        node.unregister_stream_channel(&channel);
     })
 }
 

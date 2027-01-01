@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -104,7 +105,43 @@ enum PairingState {
     },
 }
 
-type StreamHandlerMap = HashMap<String, mpsc::Sender<PeerByteStream>>;
+struct StreamHandler {
+    registration_id: u64,
+    tx: mpsc::Sender<PeerByteStream>,
+}
+
+type StreamHandlerMap = HashMap<String, StreamHandler>;
+
+/// Live registration of a `StreamKind::ByteStream` channel, yielding its incoming streams.
+///
+/// Dropping it unregisters the channel, unless a newer registration has already taken over
+/// the same name: a registration can only ever remove itself.
+pub struct StreamChannel {
+    channel: String,
+    registration_id: u64,
+    rx: mpsc::Receiver<PeerByteStream>,
+    handlers: Arc<RwLock<StreamHandlerMap>>,
+}
+
+impl StreamChannel {
+    /// Wait for the next incoming stream. Returns `None` once a newer registration has
+    /// replaced this one and every stream already queued here has been taken.
+    pub async fn recv(&mut self) -> Option<PeerByteStream> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for StreamChannel {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.handlers.write()
+            && guard
+                .get(&self.channel)
+                .is_some_and(|h| h.registration_id == self.registration_id)
+        {
+            guard.remove(&self.channel);
+        }
+    }
+}
 
 /// Running Koyuki P2P node.
 #[derive(Clone)]
@@ -117,6 +154,7 @@ pub struct KoyukiNode {
     presence_tx: broadcast::Sender<PeerPresence>,
     incoming_tx: broadcast::Sender<IncomingMessage>,
     stream_handlers: Arc<RwLock<StreamHandlerMap>>,
+    next_registration_id: Arc<AtomicU64>,
 }
 
 impl KoyukiNode {
@@ -172,6 +210,7 @@ impl KoyukiNode {
             presence_tx,
             incoming_tx,
             stream_handlers: Arc::new(RwLock::new(HashMap::new())),
+            next_registration_id: Arc::new(AtomicU64::new(0)),
         };
 
         node.spawn_accept_loop();
@@ -247,22 +286,30 @@ impl KoyukiNode {
     }
 
     /// Register an incoming handler for bi-directional `StreamKind::ByteStream` channels.
-    pub fn register_stream_channel(&self, channel: &str) -> Result<mpsc::Receiver<PeerByteStream>> {
+    ///
+    /// The newest registration of a channel receives its streams. Drop the returned
+    /// [`StreamChannel`] to unregister it.
+    pub fn register_stream_channel(&self, channel: &str) -> Result<StreamChannel> {
         validate_channel(channel)?;
         let (tx, rx) = mpsc::channel(32);
+        let registration_id = self.next_registration_id.fetch_add(1, Ordering::Relaxed);
         let mut guard = self
             .stream_handlers
             .write()
             .map_err(|_| anyhow!("stream_handlers lock poisoned"))?;
-        guard.insert(channel.to_string(), tx);
-        Ok(rx)
-    }
-
-    /// Remove a previously registered stream channel handler.
-    pub fn unregister_stream_channel(&self, channel: &str) {
-        if let Ok(mut guard) = self.stream_handlers.write() {
-            guard.remove(channel);
-        }
+        guard.insert(
+            channel.to_string(),
+            StreamHandler {
+                registration_id,
+                tx,
+            },
+        );
+        Ok(StreamChannel {
+            channel: channel.to_string(),
+            registration_id,
+            rx,
+            handlers: self.stream_handlers.clone(),
+        })
     }
 
     /// Open a bi-directional byte stream on `channel` with optional framing `meta` bytes.
@@ -973,7 +1020,7 @@ impl KoyukiNode {
                     .stream_handlers
                     .read()
                     .ok()
-                    .and_then(|g| g.get(&channel).cloned());
+                    .and_then(|g| g.get(&channel).map(|h| h.tx.clone()));
                 if let Some(tx) = handler {
                     let stream = PeerByteStream {
                         remote_node_id: remote_id,

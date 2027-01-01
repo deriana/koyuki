@@ -253,4 +253,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths_a.root);
         let _ = std::fs::remove_dir_all(&paths_b.root);
     }
+
+    /// A consumer may accept again while its previous stream is still bridged. When that
+    /// previous stream ends, the newer accept must stay registered.
+    #[tokio::test]
+    async fn ending_old_stream_keeps_newer_accept_registered() {
+        use futures_util::StreamExt;
+
+        let paths_a = temp_paths("reaccept-a");
+        let paths_b = temp_paths("reaccept-b");
+        LocalIdentity::init(&paths_a, Some("pc-ws".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-ws".into()), vec![], true).expect("init b");
+
+        let tok_a = paths_a.load_or_create_ipc_token().expect("tok a");
+        let node_a = KoyukiNode::start_local_only(&paths_a).await.expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b).await.expect("start b");
+        let srv_a = start_ipc_server(node_a.clone(), tok_a.clone(), "127.0.0.1:0", None)
+            .await
+            .expect("ipc a");
+        let client_a = IpcClient::new(format!("http://{}", srv_a.local_addr), tok_a);
+
+        let (ticket, _rx) = node_a.create_pair_ticket(60).expect("ticket");
+        node_b.join_with_ticket(&ticket).await.expect("join");
+
+        // First accept, now bridging a live stream.
+        let accept = |client: IpcClient| {
+            tokio::spawn(async move { client.accept_stream("koyuki.fs").await })
+        };
+        let first_accept = accept(client_a.clone());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut first_out = node_b
+            .open_byte_stream("pc-ws", "koyuki.fs", b"first".to_vec())
+            .await
+            .expect("open first");
+        let (_, mut first_ws) = tokio::time::timeout(Duration::from_secs(5), first_accept)
+            .await
+            .expect("first accept timeout")
+            .expect("first accept task")
+            .expect("first accept");
+
+        // Second accept on the same channel, before the first stream has ended.
+        let second_accept = accept(client_a);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // End the first stream and wait until the server has let go of its socket.
+        first_out.send.finish().expect("finish first");
+        first_ws.close(None).await.expect("close first ws");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(_)) = first_ws.next().await {}
+        })
+        .await
+        .expect("first stream did not end");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let _second_out = node_b
+            .open_byte_stream("pc-ws", "koyuki.fs", b"second".to_vec())
+            .await
+            .expect("open second");
+        let (notice, _second_ws) = tokio::time::timeout(Duration::from_secs(5), second_accept)
+            .await
+            .expect("second accept never received its stream")
+            .expect("second accept task")
+            .expect("second accept");
+        assert_eq!(notice.meta_b64, "c2Vjb25k"); // "second"
+
+        srv_a.shutdown();
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+    }
 }

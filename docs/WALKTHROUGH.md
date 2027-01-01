@@ -35,7 +35,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L25–96**: Struct publik (`IncomingMessage`, `PeerPresence`, `PeerByteStream`, `PingReport`, `BenchReport`) & internal `PairingWindow`.
 - **L98–170**: `KoyukiNode` + `start` / `start_local_only` / `start_with_builder` (bangun `iroh::Endpoint`, pasang ALPN, buat `broadcast` channel, jalankan `spawn_accept_loop`).
 - **L172–245**: `spawn_presence_loop` (ping berkala tiap peer, timeout 3 detik) & getter/subscriber (`subscribe_messages`, `subscribe_presence`, `peer_presence`).
-- **L247–291**: ByteStream API: `register_stream_channel`, `unregister_stream_channel`, `open_byte_stream`.
+- **L247–291**: ByteStream API: `register_stream_channel` (mengembalikan `StreamChannel`, lepas otomatis saat di-drop), `open_byte_stream`.
 - **L293–388**: Pairing API: `create_pair_ticket` (window sekali pakai) & `join_with_ticket`.
 - **L390–500**: Outbound `/koyuki/v1`: `connect_trusted`, `ping`, `bench` (kirim chunk 64 KiB tanpa tahan seluruh payload di RAM), `send_message`, `revoke_and_broadcast`.
 - **L501–584**: Update status (`record_online`, `mark_offline`), `broadcast_roster` (gossip paralel ke semua trusted peers), dan `shutdown`.
@@ -101,7 +101,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 1. Penerima lokal: `IpcClient::accept_stream("koyuki.fs")` → `ws_accept_stream` → `node.register_stream_channel("koyuki.fs")` (taruh `mpsc::Sender` di `stream_handlers`).
 2. Pengirim lokal: `IpcClient::open_stream("pc-win", "koyuki.fs", meta)` → `ws_open_stream` → `node.open_byte_stream` → tulis `Frame { kind: ByteStream, payload: meta }` **tanpa** `finish()`.
 3. Penerima P2P: `handle_stream` cabang `StreamKind::ByteStream` → lempar `PeerByteStream` ke `stream_handlers["koyuki.fs"]`.
-4. `ws_accept_stream` mengirim 1 frame JSON `StreamOpenNotice`, lalu kedua sisi memanggil `bridge_ws_and_quic` (2 task paralel buffer 64 KiB: `quic_to_ws` & `ws_to_quic`). Setelah selesai, `unregister_stream_channel` membersihkan handler.
+4. `ws_accept_stream` mengirim 1 frame JSON `StreamOpenNotice`, lalu kedua sisi memanggil `bridge_ws_and_quic` (2 task paralel buffer 64 KiB: `quic_to_ws` & `ws_to_quic`). Setelah selesai, `StreamChannel` di-drop dan hanya menghapus pendaftarannya sendiri, jadi `accept` baru di channel yang sama tetap aman.
 
 ---
 
