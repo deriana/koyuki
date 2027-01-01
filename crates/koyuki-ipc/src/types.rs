@@ -45,6 +45,12 @@ pub struct BenchReq {
     pub bytes: u64,
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct PruneReq {
+    #[serde(default)]
+    pub peer: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: String,

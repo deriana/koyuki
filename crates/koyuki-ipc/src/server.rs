@@ -1,7 +1,8 @@
 //! Authenticated Local IPC server (127.0.0.1 HTTP/WS + Unix Domain Socket / Windows Named Pipe).
 
 use crate::types::{
-    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, SelfInfo, StreamOpenNotice,
+    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, PruneReq, SelfInfo,
+    StreamOpenNotice,
 };
 use anyhow::{Context, Result};
 use axum::body::Bytes;
@@ -66,6 +67,7 @@ pub fn build_router(node: KoyukiNode, token: String, ipc_addr: String) -> Router
         .route("/v1/peers", get(get_peers))
         .route("/v1/pair", post(post_pair))
         .route("/v1/join", post(post_join))
+        .route("/v1/peers/prune", post(post_prune))
         .route("/v1/peers/{peer}", delete(delete_peer))
         .route("/v1/peers/{peer}/ping", post(post_ping))
         .route("/v1/peers/{peer}/bench", post(post_bench))
@@ -356,6 +358,29 @@ async fn delete_peer(
     match state.node.revoke_and_broadcast(&peer).await {
         Ok(rec) => Json(rec).into_response(),
         Err(err) => err_response(StatusCode::NOT_FOUND, err),
+    }
+}
+
+async fn post_prune(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = check_auth(&headers, &query, &state.token) {
+        return r;
+    }
+    let req: PruneReq = if body.is_empty() {
+        PruneReq::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => return err_response(StatusCode::BAD_REQUEST, err),
+        }
+    };
+    match state.node.peers().prune_revoked(req.peer.as_deref()) {
+        Ok(removed) => Json(removed).into_response(),
+        Err(err) => err_response(StatusCode::BAD_REQUEST, err),
     }
 }
 

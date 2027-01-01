@@ -62,6 +62,11 @@ enum Commands {
         #[arg(long)]
         broadcast: bool,
     },
+    /// Remove revoked device entries from local `peers.json` so they do not pile up.
+    Prune {
+        /// Optional revoked peer name or NodeId prefix (omit to remove all revoked peers).
+        peer: Option<String>,
+    },
     /// Ping a trusted peer over P2P QUIC and show RTT + active path (lan / direct_p2p / relay).
     Ping {
         /// Peer name or NodeId prefix.
@@ -348,6 +353,22 @@ async fn main() -> Result<()> {
                     revoked.name,
                     short_id(&revoked.node_id)
                 );
+            }
+        }
+        Commands::Prune { peer } => {
+            let removed = if let Some(client) = try_daemon_client(&paths).await {
+                client.prune_revoked(peer.as_deref()).await?
+            } else {
+                let store = PeerStore::load_or_create(paths.peers_file())?;
+                store.prune_revoked(peer.as_deref())?
+            };
+            if removed.is_empty() {
+                println!("No revoked peers to remove.");
+            } else {
+                for rec in &removed {
+                    println!("Removed revoked peer '{}' [{}].", rec.name, short_id(&rec.node_id));
+                }
+                println!("Pruned {} revoked peer(s).", removed.len());
             }
         }
         Commands::Ping { peer, count } => {

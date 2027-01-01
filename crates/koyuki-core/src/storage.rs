@@ -291,6 +291,44 @@ impl PeerStore {
         Ok(updated)
     }
 
+    /// Permanently delete revoked peer records (`query = None` removes all revoked peers).
+    /// shortcut: if an offline peer still holds a stale `Trusted` record for a pruned ID, reconnecting could re-introduce it; keep revoked until all devices sync.
+    pub fn prune_revoked(&self, query: Option<&str>) -> Result<Vec<PeerRecord>> {
+        let removed = {
+            let mut guard = self.inner.write().map_err(|_| anyhow!("peer store poisoned"))?;
+            match query {
+                Some(q) => {
+                    let key = find_revoked_peer_key(&guard.peers, q)
+                        .or_else(|| find_peer_key(&guard.peers, q))
+                        .ok_or_else(|| anyhow!("peer not found: {q}"))?;
+                    let rec = guard.peers.get(&key).expect("key exists");
+                    if rec.status != PeerStatus::Revoked {
+                        return Err(anyhow!(
+                            "peer '{}' is still trusted — run `koyuki revoke` first",
+                            rec.name
+                        ));
+                    }
+                    vec![guard.peers.remove(&key).expect("key exists")]
+                }
+                None => {
+                    let keys: Vec<String> = guard
+                        .peers
+                        .iter()
+                        .filter(|(_, v)| v.status == PeerStatus::Revoked)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    keys.into_iter()
+                        .filter_map(|k| guard.peers.remove(&k))
+                        .collect()
+                }
+            }
+        };
+        if !removed.is_empty() {
+            self.save()?;
+        }
+        Ok(removed)
+    }
+
     /// Merge remote peer records using monotonic `updated_at_unix` (revocation wins ties).
     pub fn merge_roster(&self, records: Vec<PeerRecord>, self_node_id: &str) -> Result<usize> {
         let mut changed = 0usize;
@@ -301,7 +339,8 @@ impl PeerStore {
                     continue;
                 }
                 let should_replace = match guard.peers.get(&rec.node_id) {
-                    None => true,
+                    // Don't re-add revoked tombstones for peers we no longer store (already rejected by allowlist).
+                    None => rec.status == PeerStatus::Trusted,
                     Some(existing) => {
                         rec.updated_at_unix > existing.updated_at_unix
                             || (rec.updated_at_unix == existing.updated_at_unix
@@ -340,7 +379,11 @@ impl PeerStore {
                 continue;
             }
             match remote_map.get(id.as_str()) {
-                None => return true,
+                None => {
+                    if local_rec.status == PeerStatus::Trusted {
+                        return true;
+                    }
+                }
                 Some(remote_rec) => {
                     if local_rec.updated_at_unix > remote_rec.updated_at_unix
                         || (local_rec.updated_at_unix == remote_rec.updated_at_unix
@@ -383,6 +426,30 @@ impl PeerStore {
             .filter(|p| p.status == PeerStatus::Trusted)
             .collect()
     }
+}
+
+fn find_revoked_peer_key(peers: &BTreeMap<String, PeerRecord>, query: &str) -> Option<String> {
+    let q = query.trim();
+    if let Some(rec) = peers.get(q)
+        && rec.status == PeerStatus::Revoked
+    {
+        return Some(q.to_string());
+    }
+    if let Some((k, _)) = peers
+        .iter()
+        .find(|(_, v)| v.status == PeerStatus::Revoked && v.name.eq_ignore_ascii_case(q))
+    {
+        return Some(k.clone());
+    }
+    let matches: Vec<&String> = peers
+        .iter()
+        .filter(|(k, v)| v.status == PeerStatus::Revoked && k.starts_with(q))
+        .map(|(k, _)| k)
+        .collect();
+    if matches.len() == 1 {
+        return Some(matches[0].clone());
+    }
+    None
 }
 
 fn find_peer_key(peers: &BTreeMap<String, PeerRecord>, query: &str) -> Option<String> {
@@ -497,5 +564,50 @@ mod tests {
             find_peer_key(&peers, "53ebc9bc").as_deref(),
             Some("53ebc9bc-old")
         );
+    }
+
+    #[test]
+    fn prune_revoked_removes_only_revoked_and_ignores_remote_revoked_readd() {
+        let dir = std::env::temp_dir().join(format!("koyuki-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let store = PeerStore::load_or_create(dir.join("peers.json")).expect("store");
+
+        let trusted = PeerRecord {
+            node_id: "node-good".into(),
+            name: "laptop".into(),
+            os: DeviceOs::Linux,
+            capabilities: vec![],
+            status: PeerStatus::Trusted,
+            updated_at_unix: 10,
+            relay_url: None,
+            direct_addrs: vec![],
+        };
+        let old = PeerRecord {
+            node_id: "node-old".into(),
+            name: "phone".into(),
+            os: DeviceOs::Android,
+            capabilities: vec![],
+            status: PeerStatus::Trusted,
+            updated_at_unix: 10,
+            relay_url: None,
+            direct_addrs: vec![],
+        };
+        store.upsert_trusted(trusted).expect("upsert good");
+        store.upsert_trusted(old).expect("upsert old");
+        let revoked_rec = store.revoke("node-old").expect("revoke");
+
+        assert!(store.prune_revoked(Some("laptop")).is_err());
+        let removed = store.prune_revoked(None).expect("prune all");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].node_id, "node-old");
+        assert_eq!(store.list().len(), 1);
+
+        // Remote roster still carrying the revoked tombstone must not re-add it
+        let merged = store.merge_roster(vec![revoked_rec], "self-node").expect("merge");
+        assert_eq!(merged, 0);
+        assert_eq!(store.list().len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

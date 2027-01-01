@@ -429,6 +429,12 @@ impl KoyukiMobileNode {
         Ok(rec.into())
     }
 
+    /// Remove all revoked peers from local `peers.json`.
+    pub fn prune_revoked(&self) -> Result<Vec<FfiPeerRecord>, KoyukiFfiError> {
+        let removed = self.node.peers().prune_revoked(None)?;
+        Ok(removed.into_iter().map(Into::into).collect())
+    }
+
     /// Register a Kotlin/Swift listener for incoming channel messages and peer presence events.
     pub fn set_event_listener(&self, listener: Box<dyn KoyukiEventListener>) {
         let mut msg_rx = self.node.subscribe_messages();

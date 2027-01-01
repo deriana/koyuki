@@ -1,7 +1,10 @@
 //! Typed Rust client SDK for talking to a running `koyukid` daemon via Local IPC
 //! (HTTP/WS on `127.0.0.1`, Unix Domain Socket on Unix, or Named Pipe on Windows).
 
-use crate::types::{BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, SelfInfo, StreamOpenNotice};
+use crate::types::{
+    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, PruneReq, SelfInfo,
+    StreamOpenNotice,
+};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -351,6 +354,14 @@ impl IpcClient {
 
     pub async fn revoke(&self, peer: &str) -> Result<PeerRecord> {
         self.request_json(Method::DELETE, &format!("/v1/peers/{peer}"), None)
+            .await
+    }
+
+    pub async fn prune_revoked(&self, peer: Option<&str>) -> Result<Vec<PeerRecord>> {
+        let body = serde_json::to_vec(&PruneReq {
+            peer: peer.map(|s| s.to_string()),
+        })?;
+        self.request_json(Method::POST, "/v1/peers/prune", Some(body))
             .await
     }
 

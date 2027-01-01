@@ -7,7 +7,8 @@ pub mod types;
 pub use client::IpcClient;
 pub use server::{IpcServerHandle, build_router, start_ipc_server};
 pub use types::{
-    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, SelfInfo, StreamOpenNotice,
+    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, PruneReq, SelfInfo,
+    StreamOpenNotice,
 };
 
 #[cfg(test)]
