@@ -16,12 +16,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: koyuki
+      - uses: actions/checkout@v4
+        with:
+          repository: deriana/koyukibridge
+          path: koyukibridge
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+        with:
+          workspaces: koyuki -> target
+      - working-directory: koyuki
+        run: cargo test --workspace
+      - working-directory: koyuki
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   build-desktop:
     name: Build (${{ matrix.target_name }})
@@ -39,17 +49,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: koyuki
+      - uses: actions/checkout@v4
+        with:
+          repository: deriana/koyukibridge
+          path: koyukibridge
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p koyuki-cli -p koyukid
+        with:
+          workspaces: koyuki -> target
+      - working-directory: koyuki
+        run: cargo build --release -p koyuki-cli -p koyukid
       - name: Package Linux archive
         if: runner.os == 'Linux'
+        working-directory: koyuki
         run: |
           mkdir -p dist
           cp target/release/koyuki target/release/koyukid deploy/systemd/koyukid.service dist/
           tar -czf koyuki-${{ matrix.target_name }}.tar.gz -C dist .
       - name: Package Windows archive
         if: runner.os == 'Windows'
+        working-directory: koyuki
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -59,8 +80,8 @@ jobs:
         with:
           name: koyuki-${{ matrix.target_name }}
           path: |
-            koyuki-*.tar.gz
-            koyuki-*.zip
+            koyuki/koyuki-*.tar.gz
+            koyuki/koyuki-*.zip
 
   build-android-ffi:
     name: Build Android FFI (arm64-v8a + Kotlin)
@@ -68,13 +89,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: koyuki
+      - uses: actions/checkout@v4
+        with:
+          repository: deriana/koyukibridge
+          path: koyukibridge
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: koyuki -> target
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Build host library & generate Kotlin bindings
+        working-directory: koyuki
         run: |
           cargo build -p koyuki-ffi
           mkdir -p dist/kotlin
@@ -84,15 +114,17 @@ jobs:
             --language kotlin \
             --out-dir dist/kotlin
       - name: Build Android arm64-v8a shared library
+        working-directory: koyuki
         run: |
           mkdir -p dist/jniLibs
           cargo ndk -t arm64-v8a -o dist/jniLibs build --release -p koyuki-ffi
       - name: Package Android FFI bundle
+        working-directory: koyuki
         run: tar -czf koyuki-android-ffi-arm64.tar.gz -C dist .
       - uses: actions/upload-artifact@v4
         with:
           name: koyuki-android-ffi-arm64
-          path: koyuki-android-ffi-arm64.tar.gz
+          path: koyuki/koyuki-android-ffi-arm64.tar.gz
 
   release:
     name: Publish GitHub Release
