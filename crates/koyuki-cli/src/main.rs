@@ -7,6 +7,8 @@ use koyuki_ipc::IpcClient;
 use koyuki_proto::PeerStatus;
 use qrcode::QrCode;
 use qrcode::render::unicode;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
@@ -90,6 +92,30 @@ enum Commands {
         /// Channel name filter, or `*` for all channels.
         #[arg(default_value = "*")]
         channel: String,
+    },
+    /// Run local diagnostics on identity, peer store, daemon IPC, and network/relay status.
+    Doctor,
+    /// Export or restore Koyuki identity, config, and peer roster (`peers.json`).
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BackupAction {
+    /// Export identity.key, config.toml, peers.json, and ipc.token to a JSON bundle.
+    Export {
+        /// Destination file path (e.g. koyuki-backup.json).
+        output: PathBuf,
+    },
+    /// Restore identity, config, and peer roster from a backup JSON bundle.
+    Import {
+        /// Source backup file path.
+        input: PathBuf,
+        /// Overwrite existing identity.key and config.toml if already initialized.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -435,6 +461,139 @@ async fn main() -> Result<()> {
             }
             node.shutdown().await;
         }
+        Commands::Doctor => {
+            run_doctor(&paths).await?;
+        }
+        Commands::Backup { action } => match action {
+            BackupAction::Export { output } => {
+                export_backup(&paths, &output)?;
+                println!("Exported Koyuki backup to {}", output.display());
+            }
+            BackupAction::Import { input, force } => {
+                let id = import_backup(&paths, &input, force)?;
+                println!(
+                    "Restored Koyuki identity '{}' [{}] into {}",
+                    id.config.name,
+                    short_id(&id.node_id().to_string()),
+                    paths.root.display()
+                );
+            }
+        },
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupBundle {
+    version: u8,
+    identity_key: String,
+    config_toml: String,
+    peers_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ipc_token: Option<String>,
+}
+
+fn export_backup(paths: &KoyukiPaths, output: &std::path::Path) -> Result<()> {
+    let _ = LocalIdentity::load(paths)?;
+    let identity_key = std::fs::read_to_string(paths.identity_file())?;
+    let config_toml = std::fs::read_to_string(paths.config_file())?;
+    let peers_json = if paths.peers_file().exists() {
+        std::fs::read_to_string(paths.peers_file())?
+    } else {
+        r#"{"peers":{}}"#.to_string()
+    };
+    let ipc_token = std::fs::read_to_string(paths.ipc_token_file()).ok();
+
+    let bundle = BackupBundle {
+        version: 1,
+        identity_key,
+        config_toml,
+        peers_json,
+        ipc_token,
+    };
+    let raw = serde_json::to_vec_pretty(&bundle)?;
+    write_file_restricted(output, &raw, true)?;
+    Ok(())
+}
+
+fn import_backup(
+    paths: &KoyukiPaths,
+    input: &std::path::Path,
+    force: bool,
+) -> Result<LocalIdentity> {
+    if paths.identity_file().exists() && !force {
+        return Err(anyhow!(
+            "identity already exists at {} (pass --force to overwrite)",
+            paths.identity_file().display()
+        ));
+    }
+    let raw = std::fs::read_to_string(input)?;
+    let bundle: BackupBundle = serde_json::from_str(&raw)?;
+    if bundle.version != 1 {
+        return Err(anyhow!("unsupported backup version {}", bundle.version));
+    }
+    if bundle.identity_key.trim().is_empty() || bundle.config_toml.trim().is_empty() {
+        return Err(anyhow!("backup bundle is missing identity_key or config_toml"));
+    }
+
+    paths.ensure_dir()?;
+    write_file_restricted(&paths.identity_file(), bundle.identity_key.as_bytes(), true)?;
+    write_file_restricted(&paths.config_file(), bundle.config_toml.as_bytes(), false)?;
+    write_file_restricted(&paths.peers_file(), bundle.peers_json.as_bytes(), false)?;
+    if let Some(tok) = bundle.ipc_token {
+        write_file_restricted(&paths.ipc_token_file(), tok.as_bytes(), true)?;
+    }
+
+    LocalIdentity::load(paths)
+}
+
+fn write_file_restricted(path: &std::path::Path, data: &[u8], secret: bool) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, data)?;
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::os::unix::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    Ok(())
+}
+
+async fn run_doctor(paths: &KoyukiPaths) -> Result<()> {
+    println!("Koyuki Doctor");
+    println!("  Config Dir   : {}", paths.root.display());
+
+    let id = LocalIdentity::load(paths)?;
+    println!("  Identity     : OK ({} [{}])", id.config.name, short_id(&id.node_id().to_string()));
+    println!("  IPC Token    : {}", if paths.ipc_token_file().exists() { "OK" } else { "missing" });
+
+    let store = PeerStore::load_or_create(paths.peers_file())?;
+    let all_peers = store.list();
+    let trusted = all_peers.iter().filter(|p| p.status == PeerStatus::Trusted).count();
+    let revoked = all_peers.len() - trusted;
+    println!("  Peer Store   : OK ({trusted} trusted, {revoked} revoked)");
+
+    if let Some(client) = try_daemon_client(paths).await {
+        let info = client.self_info().await?;
+        println!("  Daemon IPC   : running (http://{})", info.ipc_addr);
+        println!(
+            "  Relay        : {}",
+            info.relay_url.as_deref().unwrap_or("none (offline or local-only)")
+        );
+        let has_cgnat = info.direct_addrs.iter().any(|a| a.starts_with("100."));
+        println!(
+            "  Direct Addrs : {} (NetBird/CGNAT coexistence: {})",
+            info.direct_addrs.len(),
+            if has_cgnat { "detected, isolated" } else { "clean" }
+        );
+    } else {
+        println!("  Daemon IPC   : stopped (start with `koyukid`)");
     }
 
     Ok(())
@@ -445,5 +604,35 @@ fn short_id(id: &str) -> String {
         id.to_string()
     } else {
         format!("{}..{}", &id[..8], &id[id.len() - 4..])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_export_and_import_roundtrip() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("koyuki-cli-test-{}-{nanos}", std::process::id()));
+        let src = KoyukiPaths::from_dir(base.join("src"));
+        let dst = KoyukiPaths::from_dir(base.join("dst"));
+        let archive = base.join("backup.json");
+
+        let orig = LocalIdentity::init(&src, Some("pc-win".into()), vec!["gpu".into()], true)
+            .expect("init");
+        export_backup(&src, &archive).expect("export");
+
+        let restored = import_backup(&dst, &archive, false).expect("import");
+        assert_eq!(restored.node_id(), orig.node_id());
+        assert_eq!(restored.config.name, "pc-win");
+
+        // Second import without --force must fail
+        assert!(import_backup(&dst, &archive, false).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
