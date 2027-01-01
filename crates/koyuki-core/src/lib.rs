@@ -184,4 +184,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths_b.root);
         let _ = std::fs::remove_dir_all(&paths_c.root);
     }
+
+    #[tokio::test]
+    async fn standalone_pair_shutdown_does_not_drop_pair_response() {
+        for iter in 0..5 {
+            let paths_a = temp_paths(&format!("standalone-a-{iter}"));
+            let paths_b = temp_paths(&format!("standalone-b-{iter}"));
+
+            LocalIdentity::init(&paths_a, Some("pc-win".into()), vec!["gpu".into()], true)
+                .expect("init a");
+            LocalIdentity::init(
+                &paths_b,
+                Some("laptop-linux".into()),
+                vec!["desktop".into()],
+                true,
+            )
+            .expect("init b");
+
+            let node_a = KoyukiNode::start_local_only(&paths_a)
+                .await
+                .expect("start a");
+            let node_b = KoyukiNode::start_local_only(&paths_b)
+                .await
+                .expect("start b");
+
+            let (ticket, paired_rx) = node_a.create_pair_ticket(60).expect("ticket");
+
+            // Simulate standalone `koyuki pair`: immediately shut down the inviter
+            // node as soon as `paired_rx` fires.
+            let inviter_node = node_a.clone();
+            let inviter_task = tokio::spawn(async move {
+                let peer = tokio::time::timeout(Duration::from_secs(5), paired_rx)
+                    .await
+                    .expect("pair notify timeout")
+                    .expect("pair notify");
+                inviter_node.shutdown().await;
+                peer
+            });
+
+            let joined = node_b
+                .join_with_ticket(&ticket)
+                .await
+                .expect("join must receive PairResponse before inviter shuts down");
+            assert_eq!(joined.name, "pc-win");
+
+            let paired = inviter_task.await.expect("inviter task");
+            assert_eq!(paired.name, "laptop-linux");
+            assert!(node_b.peers().resolve("pc-win").is_some());
+            assert!(node_a.peers().resolve("laptop-linux").is_some());
+
+            node_b.shutdown().await;
+            let _ = std::fs::remove_dir_all(&paths_a.root);
+            let _ = std::fs::remove_dir_all(&paths_b.root);
+        }
+    }
 }

@@ -731,17 +731,21 @@ impl KoyukiNode {
         send.write_all(&serde_json::to_vec(&resp)?).await?;
         send.finish()?;
 
-        if let Some(tx) = completed_tx {
-            let _ = tx.send(record);
-        }
-
         // Gossip updated roster to existing peers in background
         let node = self.clone();
         tokio::spawn(async move {
             node.broadcast_roster(roster).await;
         });
 
+        // Wait for the joiner to finish reading PairResponse and close the
+        // connection before notifying `completed_tx`; otherwise standalone
+        // `koyuki pair` immediately calls `node.shutdown()` and drops the
+        // response in flight.
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+
+        if let Some(tx) = completed_tx {
+            let _ = tx.send(record);
+        }
         Ok(())
     }
 
