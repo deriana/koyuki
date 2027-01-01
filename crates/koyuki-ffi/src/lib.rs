@@ -276,6 +276,10 @@ impl KoyukiMobileNode {
             }
         })?;
 
+        if !local_only {
+            node.spawn_presence_loop(std::time::Duration::from_secs(30));
+        }
+
         Ok(Arc::new(Self {
             rt,
             node,

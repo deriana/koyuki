@@ -192,7 +192,7 @@ impl KoyukiNode {
                 for peer in node.peers.trusted_peers() {
                     let n = node.clone();
                     tokio::spawn(async move {
-                        match tokio::time::timeout(Duration::from_secs(3), n.ping(&peer.node_id))
+                        match tokio::time::timeout(Duration::from_secs(8), n.ping(&peer.node_id))
                             .await
                         {
                             Ok(Ok(_)) => {}
@@ -358,6 +358,7 @@ impl KoyukiNode {
             joiner: self.device_meta(),
             relay_url: self_addr.relay_urls().next().map(|u| u.to_string()),
             direct_addrs: self_addr.ip_addrs().map(|a| a.to_string()).collect(),
+            roster: self.peers.list(),
         };
         let req_bytes = serde_json::to_vec(&req)?;
         send.write_all(&req_bytes).await?;
@@ -379,9 +380,35 @@ impl KoyukiNode {
         let inviter_record =
             PeerRecord::trusted_from_meta(inviter_meta, ticket.relay_url, ticket.direct_addrs);
         self.peers.upsert_trusted(inviter_record.clone())?;
-        self.peers
+        let merged = self
+            .peers
             .merge_roster(resp.roster, &self.node_id().to_string())?;
-        self.record_online(&inviter_record.node_id, path, None, Some(remote_addr));
+        let _ = self.record_online(&inviter_record.node_id, path, None, Some(remote_addr));
+
+        // Propagate the merged mesh roster to any other trusted peers this device
+        // already knew (and newly learned ones) so all devices converge immediately.
+        let full_roster = self.peers.list();
+        if full_roster.len() > 1 {
+            let node = self.clone();
+            let inviter_id = inviter_record.node_id.clone();
+            tokio::spawn(async move {
+                node.broadcast_roster_except(full_roster, Some(&inviter_id))
+                    .await;
+            });
+        }
+        if merged > 0 {
+            let node = self.clone();
+            let inviter_id = inviter_record.node_id.clone();
+            tokio::spawn(async move {
+                for peer in node.peers.trusted_peers() {
+                    if peer.node_id != inviter_id {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(5), node.ping(&peer.node_id))
+                                .await;
+                    }
+                }
+            });
+        }
 
         Ok(inviter_record)
     }
@@ -428,13 +455,16 @@ impl KoyukiNode {
 
         let (path, remote_addr) = describe_connection_path(&conn);
         let rtt_ms = elapsed.as_secs_f64() * 1000.0;
-        self.record_online(
+        let became_online = self.record_online(
             &peer.node_id,
             path.clone(),
             Some(rtt_ms),
             Some(remote_addr.clone()),
         );
         conn.close(0u32.into(), b"ping done");
+        if became_online {
+            self.spawn_roster_sync_to(peer.node_id.clone());
+        }
 
         Ok(PingReport {
             peer_name: peer.name,
@@ -525,7 +555,7 @@ impl KoyukiNode {
         path: String,
         rtt_ms: Option<f64>,
         remote_addr: Option<String>,
-    ) {
+    ) -> bool {
         let snapshot = PeerPresence {
             node_id: node_id.to_string(),
             state: "online".into(),
@@ -534,10 +564,18 @@ impl KoyukiNode {
             remote_addr,
             last_seen_unix: now_unix(),
         };
-        if let Ok(mut guard) = self.presence.write() {
+        let became_online = if let Ok(mut guard) = self.presence.write() {
+            let was_online = guard
+                .get(node_id)
+                .map(|p| p.state == "online")
+                .unwrap_or(false);
             guard.insert(node_id.to_string(), snapshot.clone());
-        }
+            !was_online
+        } else {
+            false
+        };
         let _ = self.presence_tx.send(snapshot);
+        became_online
     }
 
     fn mark_offline(&self, node_id: &str) {
@@ -559,44 +597,70 @@ impl KoyukiNode {
         }
     }
 
+    async fn send_roster_to_peer(&self, peer: PeerRecord, payload: Vec<u8>) {
+        let addr = match build_endpoint_addr(
+            &peer.node_id,
+            peer.relay_url.as_deref(),
+            &peer.direct_addrs,
+        ) {
+            Ok(a) => a,
+            Err(_) => return,
+        };
+        if let Ok(Ok(conn)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.endpoint.connect(addr, ALPN_MAIN),
+        )
+        .await
+            && let Ok((mut send, mut recv)) = conn.open_bi().await
+        {
+            let frame = Frame {
+                kind: StreamKind::RosterSync,
+                channel: "koyuki.core.roster".into(),
+                payload,
+            };
+            if let Ok(encoded) = frame.encode() {
+                let _ = send.write_all(&encoded).await;
+                let _ = send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64)).await;
+            }
+            conn.close(0u32.into(), b"roster done");
+        }
+    }
+
+    fn spawn_roster_sync_to(&self, peer_node_id: String) {
+        let Some(peer) = self.peers.resolve(&peer_node_id) else {
+            return;
+        };
+        if peer.status != PeerStatus::Trusted {
+            return;
+        }
+        let Ok(payload) = serde_json::to_vec(&self.peers.list()) else {
+            return;
+        };
+        let node = self.clone();
+        tokio::spawn(async move {
+            node.send_roster_to_peer(peer, payload).await;
+        });
+    }
+
     async fn broadcast_roster(&self, roster: Vec<PeerRecord>) {
+        self.broadcast_roster_except(roster, None).await;
+    }
+
+    async fn broadcast_roster_except(&self, roster: Vec<PeerRecord>, exclude_node_id: Option<&str>) {
         let payload = match serde_json::to_vec(&roster) {
             Ok(p) => p,
             Err(_) => return,
         };
         let mut handles = Vec::new();
         for peer in self.peers.trusted_peers() {
+            if exclude_node_id == Some(peer.node_id.as_str()) {
+                continue;
+            }
             let node = self.clone();
             let data = payload.clone();
             handles.push(tokio::spawn(async move {
-                let addr = match build_endpoint_addr(
-                    &peer.node_id,
-                    peer.relay_url.as_deref(),
-                    &peer.direct_addrs,
-                ) {
-                    Ok(a) => a,
-                    Err(_) => return,
-                };
-                if let Ok(Ok(conn)) = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    node.endpoint.connect(addr, ALPN_MAIN),
-                )
-                .await
-                    && let Ok((mut send, mut recv)) = conn.open_bi().await
-                {
-                    let frame = Frame {
-                        kind: StreamKind::RosterSync,
-                        channel: "koyuki.core.roster".into(),
-                        payload: data,
-                    };
-                    if let Ok(encoded) = frame.encode() {
-                        let _ = send.write_all(&encoded).await;
-                        let _ = send.finish();
-                        let _ = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64))
-                            .await;
-                    }
-                    conn.close(0u32.into(), b"roster done");
-                }
+                node.send_roster_to_peer(peer, data).await;
             }));
         }
         for h in handles {
@@ -646,7 +710,10 @@ impl KoyukiNode {
 
         let rid_str = remote_id.to_string();
         let (path, remote_addr) = describe_connection_path(&conn);
-        self.record_online(&rid_str, path, None, Some(remote_addr));
+        let became_online = self.record_online(&rid_str, path, None, Some(remote_addr));
+        if became_online {
+            self.spawn_roster_sync_to(rid_str.clone());
+        }
 
         let peer_name = self
             .peers
@@ -751,8 +818,12 @@ impl KoyukiNode {
 
         let record = PeerRecord::trusted_from_meta(req.joiner, req.relay_url, req.direct_addrs);
         self.peers.upsert_trusted(record.clone())?;
+        if !req.roster.is_empty() {
+            self.peers
+                .merge_roster(req.roster, &self.node_id().to_string())?;
+        }
         let (path, remote_addr) = describe_connection_path(&conn);
-        self.record_online(&record.node_id, path, None, Some(remote_addr));
+        let _ = self.record_online(&record.node_id, path, None, Some(remote_addr));
         info!(peer = %record.name, node_id = %record.node_id, "paired new device");
 
         let roster = self.peers.list();
@@ -765,17 +836,19 @@ impl KoyukiNode {
         send.write_all(&serde_json::to_vec(&resp)?).await?;
         send.finish()?;
 
-        // Gossip updated roster to existing peers in background
+        // Gossip updated roster to all other existing trusted peers
         let node = self.clone();
-        tokio::spawn(async move {
-            node.broadcast_roster(roster).await;
+        let joiner_id = record.node_id.clone();
+        let broadcast_task = tokio::spawn(async move {
+            node.broadcast_roster_except(roster, Some(&joiner_id)).await;
         });
 
         // Wait for the joiner to finish reading PairResponse and close the
-        // connection before notifying `completed_tx`; otherwise standalone
-        // `koyuki pair` immediately calls `node.shutdown()` and drops the
-        // response in flight.
+        // connection (and give roster gossip a brief window to deliver to online
+        // peers) before notifying `completed_tx`, otherwise standalone `koyuki pair`
+        // immediately calls `node.shutdown()` and drops packets in flight.
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), broadcast_task).await;
 
         if let Some(tx) = completed_tx {
             let _ = tx.send(record);
@@ -845,14 +918,45 @@ impl KoyukiNode {
             }
             StreamKind::RosterSync => {
                 let records: Vec<PeerRecord> = serde_json::from_slice(&payload)?;
-                let merged = self
+                let self_id = self.node_id().to_string();
+                let prev_ids: std::collections::HashSet<String> = self
                     .peers
-                    .merge_roster(records, &self.node_id().to_string())?;
-                if merged > 0 {
-                    info!(merged, from = %peer_name, "merged roster update");
-                }
+                    .list()
+                    .into_iter()
+                    .map(|p| p.node_id)
+                    .collect();
+                let merged = self.peers.merge_roster(records.clone(), &self_id)?;
+                let peer_behind = self.peers.has_newer_records_for(&records, &remote_id);
                 send.write_all(b"ok").await?;
                 send.finish()?;
+
+                if peer_behind {
+                    self.spawn_roster_sync_to(remote_id.clone());
+                }
+                if merged > 0 {
+                    info!(merged, from = %peer_name, "merged roster update");
+                    let updated_roster = self.peers.list();
+                    let newly_added: Vec<String> = updated_roster
+                        .iter()
+                        .filter(|p| {
+                            p.status == PeerStatus::Trusted && !prev_ids.contains(&p.node_id)
+                        })
+                        .map(|p| p.node_id.clone())
+                        .collect();
+                    let node = self.clone();
+                    let sender_id = remote_id.clone();
+                    tokio::spawn(async move {
+                        node.broadcast_roster_except(updated_roster, Some(&sender_id))
+                            .await;
+                        for new_id in newly_added {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                node.ping(&new_id),
+                            )
+                            .await;
+                        }
+                    });
+                }
             }
             StreamKind::Message => {
                 let _ = self.incoming_tx.send(IncomingMessage {

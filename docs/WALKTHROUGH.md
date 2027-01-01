@@ -86,11 +86,11 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 ### 1) Startup `koyukid`
 `koyukid::main` → `KoyukiNode::start` → `start_with_builder` (bind `iroh::Endpoint` + `ALPN_MAIN` & `ALPN_PAIR`) → `spawn_accept_loop` → `wait_online` → `start_ipc_server` (TCP + UDS/Named Pipe) → `spawn_presence_loop`.
 
-### 2) Pairing + Gossip ke Device ke-3
-1. Inviter: `create_pair_ticket(ttl)` → buat secret 32-byte → simpan `PairingWindow` di `self.pairing` → encode `PairingTicket` (`koyuki1:...`).
-2. Joiner: `join_with_ticket` → `endpoint.connect(..., ALPN_PAIR)` → kirim JSON `PairRequest`.
-3. Inviter: `handle_incoming` (alpn `ALPN_PAIR`) → `handle_pair_connection` → cek `req.joiner.node_id == remote_id` & `constant_time_eq` → konsumsi window (`guard.take()`) → `peers.upsert_trusted` → kirim `PairResponse { roster }` → spawn `broadcast_roster` (`StreamKind::RosterSync`) ke semua trusted peer lain.
-4. Joiner & peer lain: panggil `peers.merge_roster(...)` → semua device langsung saling kenal tanpa pairing ulang.
+### 2) Pairing + Auto-Sync Mesh Penuh (termasuk Peer Offline)
+1. Inviter: `create_pair_ticket(ttl)` → buat secret 32-byte sekali pakai (`1 ticket = 1 device`) → simpan `PairingState::Active` di `self.pairing` → encode `PairingTicket` (`koyuki1:...`).
+2. Joiner: `join_with_ticket` → `endpoint.connect(..., ALPN_PAIR)` → kirim JSON `PairRequest { roster }` (roster dua arah).
+3. Inviter: `handle_incoming` (alpn `ALPN_PAIR`) → `handle_pair_connection` → cek `req.joiner.node_id == remote_id` & `constant_time_eq` → konsumsi window (`PairingState::Active` → `Consumed`) → `peers.upsert_trusted` + merge `req.roster` → kirim `PairResponse { roster }` → `broadcast_roster_except` (`StreamKind::RosterSync`) ke semua trusted peer lain.
+4. Joiner & peer lain: panggil `peers.merge_roster(...)`, langsung probe peer baru, dan teruskan update ke peer lain. Jika ada peer yang sempat **offline** saat pairing, begitu peer tersebut kembali online dan terhubung ke salah satu device di mesh, anti-entropy `RosterSync` otomatis menyamakan daftar peer secara dua arah tanpa perlu pairing ulang.
 
 ### 3) Kirim Pesan & Terima Real-Time di App Lokal (`WS /v1/events`)
 1. Pengirim: `IpcClient::send_message` → `POST /v1/peers/{peer}/channels/{ch}/msg` → `node.send_message` → `connect_trusted` (`ALPN_MAIN`) → tulis `Frame { kind: Message, ... }` → tunggu balasan `b"ok"`.

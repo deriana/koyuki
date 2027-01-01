@@ -339,4 +339,183 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths_b.root);
         let _ = std::fs::remove_dir_all(&paths_c.root);
     }
+
+    #[tokio::test]
+    async fn four_node_mesh_auto_sync_including_offline_peer() {
+        let paths_a = temp_paths("mesh4-pc");
+        let paths_b = temp_paths("mesh4-laptop");
+        let paths_c = temp_paths("mesh4-phone");
+        let paths_d = temp_paths("mesh4-tablet");
+
+        LocalIdentity::init(&paths_a, Some("pc-win".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-linux".into()), vec![], true).expect("init b");
+        LocalIdentity::init(&paths_c, Some("hp-android".into()), vec![], true).expect("init c");
+        LocalIdentity::init(&paths_d, Some("tablet".into()), vec![], true).expect("init d");
+
+        let node_a = KoyukiNode::start_local_only(&paths_a)
+            .await
+            .expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b)
+            .await
+            .expect("start b");
+        let node_c = KoyukiNode::start_local_only(&paths_c)
+            .await
+            .expect("start c");
+
+        // 1. Pair 3 initial devices: A <-> B and A <-> C (mesh of 3)
+        let (t1, rx1) = node_a.create_pair_ticket(60).expect("t1");
+        node_b.join_with_ticket(&t1).await.expect("b join a");
+        let _ = rx1.await;
+
+        let (t2, rx2) = node_a.create_pair_ticket(60).expect("t2");
+        node_c.join_with_ticket(&t2).await.expect("c join a");
+        let _ = rx2.await;
+
+        // Wait until B knows C
+        for _ in 0..30 {
+            if node_b.peers().resolve("hp-android").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(node_b.peers().resolve("hp-android").is_some());
+
+        // 2. Simulate phone (C) going OFFLINE before tablet (D) joins
+        node_c.shutdown().await;
+
+        // 3. Tablet (D) pairs ONLY ONCE with PC (A)
+        let node_d = KoyukiNode::start_local_only(&paths_d)
+            .await
+            .expect("start d");
+        let (t3, rx3) = node_a.create_pair_ticket(60).expect("t3");
+        node_d.join_with_ticket(&t3).await.expect("d join a");
+        let _ = rx3.await;
+
+        // Tablet immediately knows all 3 prior devices (A, B, C)
+        assert!(node_d.peers().resolve("pc-win").is_some());
+        assert!(node_d.peers().resolve("laptop-linux").is_some());
+        assert!(node_d.peers().resolve("hp-android").is_some());
+
+        // Online laptop (B) automatically learns about Tablet (D) and can ping directly
+        for _ in 0..40 {
+            if node_b.peers().resolve("tablet").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            node_b.peers().resolve("tablet").is_some(),
+            "online peer B must receive D automatically"
+        );
+        node_d
+            .ping("laptop-linux")
+            .await
+            .expect("tablet pings laptop directly without re-pairing");
+
+        // 4. Phone (C) comes back ONLINE later and reconnects to A (or B):
+        // anti-entropy RosterSync MUST automatically deliver Tablet (D) to Phone (C)!
+        let node_c_restarted = KoyukiNode::start_local_only(&paths_c)
+            .await
+            .expect("restart c");
+        node_c_restarted
+            .ping("pc-win")
+            .await
+            .expect("phone reconnects to pc");
+
+        for _ in 0..40 {
+            if node_c_restarted.peers().resolve("tablet").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            node_c_restarted.peers().resolve("tablet").is_some(),
+            "previously-offline phone C must learn about tablet D on reconnect"
+        );
+
+        // Phone (C) and Tablet (D) can now ping each other directly without ever pairing!
+        let ping_cd = node_c_restarted
+            .ping("tablet")
+            .await
+            .expect("phone pings tablet directly after reconnect sync");
+        assert_eq!(ping_cd.peer_name, "tablet");
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        node_c_restarted.shutdown().await;
+        node_d.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+        let _ = std::fs::remove_dir_all(&paths_c.root);
+        let _ = std::fs::remove_dir_all(&paths_d.root);
+    }
+
+    #[tokio::test]
+    async fn bidirectional_pair_merges_joiner_roster() {
+        let paths_a = temp_paths("bidir-a");
+        let paths_b = temp_paths("bidir-b");
+        let paths_c = temp_paths("bidir-c");
+        let paths_d = temp_paths("bidir-d");
+
+        LocalIdentity::init(&paths_a, Some("dev-a".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("dev-b".into()), vec![], true).expect("init b");
+        LocalIdentity::init(&paths_c, Some("dev-c".into()), vec![], true).expect("init c");
+        LocalIdentity::init(&paths_d, Some("dev-d".into()), vec![], true).expect("init d");
+
+        let node_a = KoyukiNode::start_local_only(&paths_a)
+            .await
+            .expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b)
+            .await
+            .expect("start b");
+        let node_c = KoyukiNode::start_local_only(&paths_c)
+            .await
+            .expect("start c");
+        let node_d = KoyukiNode::start_local_only(&paths_d)
+            .await
+            .expect("start d");
+
+        // Cluster 1: A <-> B
+        let (t1, rx1) = node_a.create_pair_ticket(60).expect("t1");
+        node_b.join_with_ticket(&t1).await.expect("b join a");
+        let _ = rx1.await;
+
+        // Cluster 2: C <-> D
+        let (t2, rx2) = node_c.create_pair_ticket(60).expect("t2");
+        node_d.join_with_ticket(&t2).await.expect("d join c");
+        let _ = rx2.await;
+
+        // Bridge clusters with a single pair: B joins C
+        let (t3, rx3) = node_c.create_pair_ticket(60).expect("t3");
+        node_b.join_with_ticket(&t3).await.expect("b join c");
+        let _ = rx3.await;
+
+        // All 4 devices should now know each other transitively
+        for _ in 0..40 {
+            let a_knows_d = node_a.peers().resolve("dev-d").is_some();
+            let d_knows_a = node_d.peers().resolve("dev-a").is_some();
+            if a_knows_d && d_knows_a {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(node_c.peers().resolve("dev-a").is_some());
+        assert!(node_b.peers().resolve("dev-d").is_some());
+        assert!(node_a.peers().resolve("dev-d").is_some());
+        assert!(node_d.peers().resolve("dev-a").is_some());
+
+        node_a
+            .ping("dev-d")
+            .await
+            .expect("dev-a pings dev-d across merged clusters");
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        node_c.shutdown().await;
+        node_d.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+        let _ = std::fs::remove_dir_all(&paths_c.root);
+        let _ = std::fs::remove_dir_all(&paths_d.root);
+    }
 }

@@ -184,6 +184,9 @@ pub struct PairRequest {
     pub relay_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct_addrs: Vec<String>,
+    /// Existing trusted/revoked roster held by the joining device for bidirectional mesh sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roster: Vec<PeerRecord>,
 }
 
 /// Sent back by the inviter over `/koyuki/pair/1`.

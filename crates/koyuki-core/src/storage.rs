@@ -7,7 +7,7 @@ use directories::ProjectDirs;
 use iroh::{EndpointId, SecretKey};
 use koyuki_proto::{DeviceMeta, DeviceOs, PeerRecord, PeerStatus, now_unix};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -319,6 +319,40 @@ impl PeerStore {
             self.save()?;
         }
         Ok(changed)
+    }
+
+    /// Return true if `self` holds any peer record (excluding `remote_node_id`)
+    /// that is absent from `remote_records` or strictly fresher than the remote copy.
+    pub fn has_newer_records_for(
+        &self,
+        remote_records: &[PeerRecord],
+        remote_node_id: &str,
+    ) -> bool {
+        let Ok(guard) = self.inner.read() else {
+            return false;
+        };
+        let remote_map: HashMap<&str, &PeerRecord> = remote_records
+            .iter()
+            .map(|r| (r.node_id.as_str(), r))
+            .collect();
+        for (id, local_rec) in &guard.peers {
+            if id == remote_node_id {
+                continue;
+            }
+            match remote_map.get(id.as_str()) {
+                None => return true,
+                Some(remote_rec) => {
+                    if local_rec.updated_at_unix > remote_rec.updated_at_unix
+                        || (local_rec.updated_at_unix == remote_rec.updated_at_unix
+                            && local_rec.status == PeerStatus::Revoked
+                            && remote_rec.status != PeerStatus::Revoked)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn is_trusted(&self, id: &EndpointId) -> bool {
