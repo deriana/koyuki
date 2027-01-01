@@ -558,7 +558,7 @@ fn write_file_restricted(path: &std::path::Path, data: &[u8], secret: bool) -> R
     #[cfg(unix)]
     if secret {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::os::unix::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     #[cfg(not(unix))]
     let _ = secret;
