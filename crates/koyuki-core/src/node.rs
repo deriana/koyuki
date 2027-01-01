@@ -95,6 +95,15 @@ struct PairingWindow {
     completed_tx: Option<oneshot::Sender<PeerRecord>>,
 }
 
+enum PairingState {
+    Idle,
+    Active(PairingWindow),
+    Consumed {
+        secret: String,
+        used_by_name: String,
+    },
+}
+
 type StreamHandlerMap = HashMap<String, mpsc::Sender<PeerByteStream>>;
 
 /// Running Koyuki P2P node.
@@ -103,7 +112,7 @@ pub struct KoyukiNode {
     endpoint: Endpoint,
     identity: LocalIdentity,
     peers: PeerStore,
-    pairing: Arc<Mutex<Option<PairingWindow>>>,
+    pairing: Arc<Mutex<PairingState>>,
     presence: Arc<RwLock<BTreeMap<String, PeerPresence>>>,
     presence_tx: broadcast::Sender<PeerPresence>,
     incoming_tx: broadcast::Sender<IncomingMessage>,
@@ -158,7 +167,7 @@ impl KoyukiNode {
             endpoint,
             identity,
             peers,
-            pairing: Arc::new(Mutex::new(None)),
+            pairing: Arc::new(Mutex::new(PairingState::Idle)),
             presence: Arc::new(RwLock::new(BTreeMap::new())),
             presence_tx,
             incoming_tx,
@@ -312,7 +321,7 @@ impl KoyukiNode {
                 .pairing
                 .lock()
                 .map_err(|_| anyhow!("pairing lock poisoned"))?;
-            *guard = Some(PairingWindow {
+            *guard = PairingState::Active(PairingWindow {
                 secret: pair_secret,
                 expires_at_unix,
                 completed_tx: Some(tx),
@@ -684,35 +693,60 @@ impl KoyukiNode {
             return Ok(());
         }
 
-        let matched = {
+        let pair_attempt = {
             let mut guard = self
                 .pairing
                 .lock()
                 .map_err(|_| anyhow!("pairing lock poisoned"))?;
-            let valid = matches!(
-                guard.as_ref(),
-                Some(win)
-                    if now_unix() <= win.expires_at_unix
-                        && constant_time_eq(&win.secret, &req.pair_secret)
-            );
-            if valid {
-                Some(guard.take().and_then(|w| w.completed_tx))
-            } else {
-                None
+            match &*guard {
+                PairingState::Active(win) if constant_time_eq(&win.secret, &req.pair_secret) => {
+                    if now_unix() <= win.expires_at_unix {
+                        let prev = std::mem::replace(
+                            &mut *guard,
+                            PairingState::Consumed {
+                                secret: req.pair_secret.clone(),
+                                used_by_name: req.joiner.name.clone(),
+                            },
+                        );
+                        match prev {
+                            PairingState::Active(w) => Ok(w.completed_tx),
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        *guard = PairingState::Idle;
+                        Err(
+                            "pairing ticket has expired; run `koyuki pair` to generate a new ticket"
+                                .to_string(),
+                        )
+                    }
+                }
+                PairingState::Consumed {
+                    secret,
+                    used_by_name,
+                } if constant_time_eq(secret, &req.pair_secret) => Err(format!(
+                    "pairing ticket already used by '{used_by_name}' (1 ticket = 1 device; run `koyuki pair` to generate a new ticket)"
+                )),
+                _ => Err(
+                    "no active pairing window or invalid ticket; run `koyuki pair` to generate a new ticket"
+                        .to_string(),
+                ),
             }
         };
 
-        let Some(completed_tx) = matched else {
-            let resp = PairResponse {
-                accepted: false,
-                reason: Some("no active pairing window or invalid/expired secret".into()),
-                inviter: None,
-                roster: vec![],
-            };
-            send.write_all(&serde_json::to_vec(&resp)?).await?;
-            send.finish()?;
-            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
-            return Ok(());
+        let completed_tx = match pair_attempt {
+            Ok(tx) => tx,
+            Err(reason) => {
+                let resp = PairResponse {
+                    accepted: false,
+                    reason: Some(reason),
+                    inviter: None,
+                    roster: vec![],
+                };
+                send.write_all(&serde_json::to_vec(&resp)?).await?;
+                send.finish()?;
+                let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                return Ok(());
+            }
         };
 
         let record = PeerRecord::trusted_from_meta(req.joiner, req.relay_url, req.direct_addrs);

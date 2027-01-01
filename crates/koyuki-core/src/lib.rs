@@ -238,4 +238,105 @@ mod tests {
             let _ = std::fs::remove_dir_all(&paths_b.root);
         }
     }
+
+    #[tokio::test]
+    async fn pair_ticket_is_single_use_one_device_only() {
+        let paths_a = temp_paths("single-use-a");
+        let paths_b = temp_paths("single-use-b");
+        let paths_c = temp_paths("single-use-c");
+
+        LocalIdentity::init(&paths_a, Some("pc-win".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-linux".into()), vec![], true).expect("init b");
+        LocalIdentity::init(&paths_c, Some("hp-android".into()), vec![], true).expect("init c");
+
+        let node_a = KoyukiNode::start_local_only(&paths_a)
+            .await
+            .expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b)
+            .await
+            .expect("start b");
+        let node_c = KoyukiNode::start_local_only(&paths_c)
+            .await
+            .expect("start c");
+
+        // 1. Ticket t1 succeeds for the first device (B)
+        let (t1, rx1) = node_a.create_pair_ticket(60).expect("t1");
+        node_b.join_with_ticket(&t1).await.expect("b join with t1");
+        let _ = rx1.await;
+
+        // 2. Reusing t1 on a second device (C) MUST be rejected with a clear single-use reason
+        let err = node_c
+            .join_with_ticket(&t1)
+            .await
+            .expect_err("second device must not reuse consumed ticket");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("already used") && msg.contains("1 ticket = 1 device"),
+            "unexpected rejection message: {msg}"
+        );
+        assert!(node_a.peers().resolve("hp-android").is_none());
+        assert!(node_c.peers().resolve("pc-win").is_none());
+
+        // 3. Generating a newer ticket invalidates an earlier unused ticket
+        let (t_stale, _rx_stale) = node_a.create_pair_ticket(60).expect("t_stale");
+        let (t2, rx2) = node_a.create_pair_ticket(60).expect("t2");
+        assert!(
+            node_c.join_with_ticket(&t_stale).await.is_err(),
+            "stale unused ticket must be invalidated by a newer ticket"
+        );
+
+        // 4. Device C succeeds only after using the newly generated ticket t2
+        node_c.join_with_ticket(&t2).await.expect("c join with t2");
+        let _ = rx2.await;
+        assert!(node_a.peers().resolve("hp-android").is_some());
+        assert!(node_c.peers().resolve("pc-win").is_some());
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        node_c.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+        let _ = std::fs::remove_dir_all(&paths_c.root);
+    }
+
+    #[tokio::test]
+    async fn concurrent_joins_with_same_ticket_allow_only_one_device() {
+        let paths_a = temp_paths("concurrent-a");
+        let paths_b = temp_paths("concurrent-b");
+        let paths_c = temp_paths("concurrent-c");
+
+        LocalIdentity::init(&paths_a, Some("pc-win".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-linux".into()), vec![], true).expect("init b");
+        LocalIdentity::init(&paths_c, Some("hp-android".into()), vec![], true).expect("init c");
+
+        let node_a = KoyukiNode::start_local_only(&paths_a)
+            .await
+            .expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b)
+            .await
+            .expect("start b");
+        let node_c = KoyukiNode::start_local_only(&paths_c)
+            .await
+            .expect("start c");
+
+        let (ticket, _rx) = node_a.create_pair_ticket(60).expect("ticket");
+        let (res_b, res_c) = tokio::join!(
+            node_b.join_with_ticket(&ticket),
+            node_c.join_with_ticket(&ticket),
+        );
+
+        let successes = usize::from(res_b.is_ok()) + usize::from(res_c.is_ok());
+        assert_eq!(
+            successes, 1,
+            "strictly one device may succeed per ticket (b={res_b:?}, c={res_c:?})"
+        );
+        assert_eq!(node_a.peers().trusted_peers().len(), 1);
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        node_c.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+        let _ = std::fs::remove_dir_all(&paths_c.root);
+    }
 }

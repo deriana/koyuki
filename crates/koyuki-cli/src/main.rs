@@ -139,7 +139,7 @@ fn print_qr_and_ticket(ticket: &str, ttl: u64) {
             .build();
         println!("\n{rendered}\n");
     }
-    println!("Invite ticket (valid for {ttl}s, single-use):\n");
+    println!("Invite ticket (valid for {ttl}s, single-use — 1 ticket = 1 device):\n");
     println!("  {ticket}\n");
     println!("Run on the new device:");
     println!("  koyuki join '{ticket}'\n");
