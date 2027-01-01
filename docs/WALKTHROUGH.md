@@ -55,5 +55,5 @@ Ada beberapa file di repo ini yang memang panjang ("all-in-one" untuk satu tugas
 ---
 
 ## 4. Status Saat Ini
-- **Core engine:** Siap (`v0.3`), test lokal (`cargo test --workspace`) lulus semua (11 test), dan paket binary Windows sudah ada di `d:\coding\dist\koyuki-windows-x86_64.zip`.
-- **Belum dilakukan:** `git push` ke GitHub (untuk trigger build Linux & Android APK di GitHub Actions), `koyuki update`, konektor client UDS/Named Pipe di `IpcClient`, serta uji koneksi nyata antar 3 device.
+- **Core engine:** Siap (`v0.3`), test lokal (`cargo test --workspace`) lulus semua, `IpcClient` sudah mendukung `127.0.0.1:7331` + Unix Socket (`from_unix_socket`) + Windows Named Pipe (`from_named_pipe`), dan paket binary Windows sudah ada di `d:\coding\dist\koyuki-windows-x86_64.zip`.
+- **Belum dilakukan:** `git push` ke GitHub (untuk trigger build Linux & Android APK di GitHub Actions), `koyuki update`, serta uji koneksi nyata antar 3 device.
