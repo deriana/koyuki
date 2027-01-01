@@ -300,7 +300,7 @@ mod platform {
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             let mut data = build_koyuki_rgba(self.online > 0);
-            for px in data.chunks_exact_mut(4) {
+            for px in data.as_chunks_mut::<4>().0 {
                 px.rotate_right(1); // RGBA -> ARGB32 network byte order for StatusNotifierItem
             }
             vec![ksni::Icon {
