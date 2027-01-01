@@ -269,16 +269,16 @@ impl KoyukiMobileNode {
             })?;
 
         let node = rt.block_on(async {
-            if local_only {
-                KoyukiNode::start_local_only(&paths).await
+            let node = if local_only {
+                KoyukiNode::start_local_only(&paths).await?
             } else {
-                KoyukiNode::start(&paths).await
+                KoyukiNode::start(&paths).await?
+            };
+            if !local_only {
+                node.spawn_presence_loop(std::time::Duration::from_secs(30));
             }
+            Ok::<_, anyhow::Error>(node)
         })?;
-
-        if !local_only {
-            node.spawn_presence_loop(std::time::Duration::from_secs(30));
-        }
 
         Ok(Arc::new(Self {
             rt,
