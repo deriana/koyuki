@@ -390,6 +390,13 @@ fn find_peer_key(peers: &BTreeMap<String, PeerRecord>, query: &str) -> Option<St
     if peers.contains_key(q) {
         return Some(q.to_string());
     }
+    // Prefer a trusted peer when multiple devices share the same name (e.g. after reinstall).
+    if let Some((k, _)) = peers
+        .iter()
+        .find(|(_, v)| v.status == PeerStatus::Trusted && v.name.eq_ignore_ascii_case(q))
+    {
+        return Some(k.clone());
+    }
     if let Some((k, _)) = peers
         .iter()
         .find(|(_, v)| v.name.eq_ignore_ascii_case(q))
@@ -446,4 +453,49 @@ fn default_device_name() -> String {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
         .unwrap_or_else(|| format!("koyuki-{}", DeviceOs::current().as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_peer_key_prefers_trusted_over_revoked_same_name() {
+        let mut peers = BTreeMap::new();
+        peers.insert(
+            "53ebc9bc-old".into(),
+            PeerRecord {
+                node_id: "53ebc9bc-old".into(),
+                name: "infinix-x6812b".into(),
+                os: DeviceOs::Android,
+                capabilities: vec![],
+                status: PeerStatus::Revoked,
+                updated_at_unix: 10,
+                relay_url: None,
+                direct_addrs: vec![],
+            },
+        );
+        peers.insert(
+            "6160c4a8-new".into(),
+            PeerRecord {
+                node_id: "6160c4a8-new".into(),
+                name: "infinix-x6812b".into(),
+                os: DeviceOs::Android,
+                capabilities: vec![],
+                status: PeerStatus::Trusted,
+                updated_at_unix: 20,
+                relay_url: None,
+                direct_addrs: vec![],
+            },
+        );
+
+        assert_eq!(
+            find_peer_key(&peers, "infinix-x6812b").as_deref(),
+            Some("6160c4a8-new")
+        );
+        assert_eq!(
+            find_peer_key(&peers, "53ebc9bc").as_deref(),
+            Some("53ebc9bc-old")
+        );
+    }
 }
