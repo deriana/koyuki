@@ -1,4 +1,4 @@
-//! Authenticated Local IPC server (127.0.0.1 HTTP/WS + Unix Domain Socket on Linux/macOS).
+//! Authenticated Local IPC server (127.0.0.1 HTTP/WS + Unix Domain Socket / Windows Named Pipe).
 
 use crate::types::{
     BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, SelfInfo, StreamOpenNotice,
@@ -41,6 +41,7 @@ struct TokenQuery {
 pub struct IpcServerHandle {
     pub local_addr: SocketAddr,
     pub unix_socket: Option<PathBuf>,
+    pub named_pipe: Option<String>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
@@ -138,16 +139,107 @@ pub async fn start_ipc_server(
 
     #[cfg(not(unix))]
     let bound_unix = {
-        let _ = unix_socket_path;
+        let _ = &unix_socket_path;
         None
     };
+
+    #[cfg(windows)]
+    let bound_pipe = if unix_socket_path.is_some() {
+        let pipe_name = r"\\.\pipe\koyukid".to_string();
+        match win_pipe::NamedPipeListener::bind(pipe_name.clone()) {
+            Ok(pipe_listener) => {
+                let mut pipe_shutdown = shutdown_tx.subscribe();
+                let pipe_router = router;
+                let pipe_log = pipe_name.clone();
+                tokio::spawn(async move {
+                    let server = axum::serve(pipe_listener, pipe_router).with_graceful_shutdown(
+                        async move {
+                            let _ = pipe_shutdown.changed().await;
+                        },
+                    );
+                    if let Err(err) = server.await {
+                        warn!(pipe = %pipe_log, "local Named Pipe IPC server stopped: {err}");
+                    }
+                });
+                info!(pipe = %pipe_name, "local Windows Named Pipe IPC listening");
+                Some(pipe_name)
+            }
+            Err(err) => {
+                warn!(pipe = %pipe_name, "failed to bind Windows Named Pipe IPC: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    #[cfg(not(windows))]
+    let bound_pipe: Option<String> = None;
 
     info!(addr = %local_addr, "local HTTP/WS IPC listening");
     Ok(IpcServerHandle {
         local_addr,
         unix_socket: bound_unix,
+        named_pipe: bound_pipe,
         shutdown_tx,
     })
+}
+
+#[cfg(windows)]
+pub(crate) mod win_pipe {
+    use axum::serve::Listener;
+    use std::io;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+    /// `axum::serve::Listener` backed by a local-only Windows Named Pipe (`reject_remote_clients`).
+    pub struct NamedPipeListener {
+        pipe_name: String,
+        current: NamedPipeServer,
+    }
+
+    impl NamedPipeListener {
+        pub fn bind(pipe_name: String) -> io::Result<Self> {
+            let current = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&pipe_name)?;
+            Ok(Self { pipe_name, current })
+        }
+    }
+
+    impl Listener for NamedPipeListener {
+        type Io = NamedPipeServer;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            loop {
+                match self.current.connect().await {
+                    Ok(()) => {
+                        let next = loop {
+                            match ServerOptions::new()
+                                .reject_remote_clients(true)
+                                .create(&self.pipe_name)
+                            {
+                                Ok(s) => break s,
+                                Err(_) => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(50)).await
+                                }
+                            }
+                        };
+                        let connected = std::mem::replace(&mut self.current, next);
+                        return (connected, ());
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            Ok(())
+        }
+    }
 }
 
 fn check_auth(headers: &HeaderMap, query: &TokenQuery, expected: &str) -> Result<(), Response> {

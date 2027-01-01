@@ -96,4 +96,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths_a.root);
         let _ = std::fs::remove_dir_all(&paths_b.root);
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_named_pipe_ipc_serves_authenticated_self() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        let paths = temp_paths("winpipe");
+        LocalIdentity::init(&paths, Some("pc-pipe".into()), vec![], true).expect("init");
+        let token = paths.load_or_create_ipc_token().expect("token");
+        let node = KoyukiNode::start_local_only(&paths).await.expect("start");
+
+        let pipe_name = format!(r"\\.\pipe\koyukid-test-{}", std::process::id());
+        let listener = server::win_pipe::NamedPipeListener::bind(pipe_name.clone())
+            .expect("bind named pipe");
+        let router = build_router(node.clone(), token.clone(), "127.0.0.1:0".into());
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.changed().await;
+                })
+                .await;
+        });
+
+        let mut client = ClientOptions::new().open(&pipe_name).expect("open pipe");
+        let req = format!(
+            "GET /v1/self HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(req.as_bytes()).await.expect("write");
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).await.expect("read");
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected resp: {resp}");
+        assert!(resp.contains("pc-pipe"), "missing device name in resp: {resp}");
+
+        let _ = tx.send(true);
+        let _ = srv.await;
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
 }
