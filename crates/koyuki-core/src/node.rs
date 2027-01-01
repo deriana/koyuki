@@ -58,6 +58,11 @@ impl PeerPresence {
     }
 }
 
+/// Keeps the parent QUIC connection alive after splitting a [`PeerByteStream`].
+pub struct PeerStreamGuard {
+    _conn: Connection,
+}
+
 /// Bi-directional QUIC byte stream opened on a `koyuki.*` channel.
 pub struct PeerByteStream {
     pub remote_node_id: String,
@@ -68,6 +73,13 @@ pub struct PeerByteStream {
     pub recv: RecvStream,
     /// Keeps the parent QUIC connection alive for the lifetime of this stream.
     _conn: Connection,
+}
+
+impl PeerByteStream {
+    /// Split into independent send and receive halves while keeping the parent connection alive.
+    pub fn into_parts(self) -> (SendStream, RecvStream, PeerStreamGuard) {
+        (self.send, self.recv, PeerStreamGuard { _conn: self._conn })
+    }
 }
 
 /// Diagnostic result of a P2P ping.

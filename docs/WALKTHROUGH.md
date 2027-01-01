@@ -62,10 +62,10 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L159–266**: `connect_local_io`, `send_request` (TCP pakai `reqwest`, UDS/Named Pipe pakai `hyper` HTTP/1.1), `request_json`, `connect_ws`.
 - **L268–386**: Method siap pakai: `subscribe_events`, `open_stream`, `accept_stream`, plus `self_info`, `peers`, `pair`, `join`, `revoke`, `ping`, `bench`, `send_message`.
 
-### F. `crates/koyuki-ffi/src/lib.rs` (~583 baris) — Jembatan Android (UniFFI)
-- **L15–162**: DTO `uniffi::Record` (`FfiPeerRecord`, `FfiPeerPresence`, `FfiPingReport`, `FfiBenchReport`, `FfiIncomingMessage`) & callback trait `KoyukiEventListener`.
-- **L164–244**: `FfiByteStream` — membungkus `PeerByteStream` + Tokio `Handle` agar Kotlin bisa memanggil `read_chunk`/`write_chunk`/`finish` secara sinkron lewat `block_on`.
-- **L246–454**: `KoyukiMobileNode` — memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`.
+### F. `crates/koyuki-ffi/src/lib.rs` — Jembatan Android (UniFFI)
+- **DTO & Event:** `uniffi::Record` (`FfiPeerRecord`, `FfiPeerPresence`, `FfiPingReport`, `FfiBenchReport`, `FfiIncomingMessage`) & callback trait `KoyukiEventListener`.
+- **`FfiByteStream`:** memecah `PeerByteStream` lewat `into_parts()` (`SendStream`, `RecvStream`, dan `PeerStreamGuard` agar koneksi QUIC induk tetap hidup) dengan kunci `send` dan `recv` terpisah supaya baca dan tulis bisa jalan bersamaan, plus `cancel()` untuk membangunkan reader/writer dan menutup stream.
+- **`KoyukiMobileNode`:** memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`.
 
 ### G. `crates/koyukid/src/main.rs` + `tray.rs` & `crates/koyuki-cli/src/main.rs`
 - `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → jalankan `tray::spawn_tray` (ikon System Tray Windows Win32 & Linux StatusNotifierItem untuk Hyprland/`koyukishell` + tooltip live + tombol *Prune Revoked Peers* & *Quit Koyuki*) → tunggu `Ctrl+C` / Quit → graceful shutdown.

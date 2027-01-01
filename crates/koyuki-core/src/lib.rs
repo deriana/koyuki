@@ -4,8 +4,10 @@ pub mod node;
 pub mod storage;
 mod streams;
 
+pub use iroh::endpoint::{RecvStream, SendStream};
 pub use node::{
-    BenchReport, IncomingMessage, KoyukiNode, PeerByteStream, PeerPresence, PingReport,
+    BenchReport, IncomingMessage, KoyukiNode, PeerByteStream, PeerPresence, PeerStreamGuard,
+    PingReport,
 };
 pub use storage::{DEFAULT_IPC_ADDR, KoyukiPaths, LocalIdentity, NodeConfig, PeerStore};
 pub use streams::StreamChannel;

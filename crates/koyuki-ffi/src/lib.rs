@@ -3,14 +3,15 @@
 
 use koyuki_core::{
     BenchReport, IncomingMessage, KoyukiNode, KoyukiPaths, LocalIdentity, NodeConfig,
-    PeerByteStream, PeerPresence, PingReport, StreamChannel,
+    PeerByteStream, PeerPresence, PeerStreamGuard, PingReport, RecvStream, SendStream,
+    StreamChannel,
 };
 use koyuki_proto::{PeerRecord, PeerStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 
 uniffi::setup_scaffolding!();
@@ -154,6 +155,7 @@ pub trait KoyukiEventListener: Send + Sync {
 }
 
 /// Bi-directional QUIC byte stream exposed to Kotlin/Swift for large transfers (`koyuki.fs`, `koyuki.photo`, etc.).
+/// Uses separate send/recv locks so reading and writing can run concurrently on two threads.
 #[derive(uniffi::Object)]
 pub struct FfiByteStream {
     handle: Handle,
@@ -161,7 +163,32 @@ pub struct FfiByteStream {
     remote_name: String,
     channel: String,
     meta: Vec<u8>,
-    stream: AsyncMutex<Option<PeerByteStream>>,
+    send: Arc<AsyncMutex<Option<SendStream>>>,
+    recv: Arc<AsyncMutex<Option<RecvStream>>>,
+    _conn: PeerStreamGuard,
+    cancel_tx: watch::Sender<bool>,
+}
+
+impl FfiByteStream {
+    fn from_peer_stream(handle: Handle, s: PeerByteStream) -> Arc<Self> {
+        let remote_node_id = s.remote_node_id.clone();
+        let remote_name = s.remote_name.clone();
+        let channel = s.channel.clone();
+        let meta = s.meta.clone();
+        let (send, recv, conn) = s.into_parts();
+        let (cancel_tx, _) = watch::channel(false);
+        Arc::new(Self {
+            handle,
+            remote_node_id,
+            remote_name,
+            channel,
+            meta,
+            send: Arc::new(AsyncMutex::new(Some(send))),
+            recv: Arc::new(AsyncMutex::new(Some(recv))),
+            _conn: conn,
+            cancel_tx,
+        })
+    }
 }
 
 #[uniffi::export]
@@ -182,56 +209,108 @@ impl FfiByteStream {
         self.meta.clone()
     }
 
-    /// Read up to `max_bytes` from the peer. Returns an empty `Vec` on clean EOF.
+    /// Read up to `max_bytes` from the peer. Returns an empty `Vec` on clean EOF or `cancel()`.
     pub fn read_chunk(&self, max_bytes: u32) -> Result<Vec<u8>, KoyukiFfiError> {
         let cap = (max_bytes as usize).max(1);
+        let mut cancel_rx = self.cancel_tx.subscribe();
+        if *cancel_rx.borrow() {
+            return Ok(Vec::new());
+        }
         self.handle.block_on(async {
-            let mut guard = self.stream.lock().await;
-            let s = guard.as_mut().ok_or_else(|| KoyukiFfiError::Internal {
-                msg: "stream closed".into(),
-            })?;
+            let mut guard = self.recv.lock().await;
+            if *cancel_rx.borrow() {
+                *guard = None;
+                return Ok(Vec::new());
+            }
+            let Some(recv) = guard.as_mut() else {
+                return Ok(Vec::new());
+            };
             let mut buf = vec![0u8; cap];
-            match s
-                .recv
-                .read(&mut buf)
-                .await
-                .map_err(|e| KoyukiFfiError::Internal {
-                    msg: format!("stream read failed: {e}"),
-                })? {
-                Some(n) => {
-                    buf.truncate(n);
-                    Ok(buf)
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    if let Some(mut r) = guard.take() {
+                        let _ = r.stop(0u32.into());
+                    }
+                    Ok(Vec::new())
                 }
-                None => Ok(Vec::new()),
+                res = recv.read(&mut buf) => {
+                    match res.map_err(|e| KoyukiFfiError::Internal {
+                        msg: format!("stream read failed: {e}"),
+                    })? {
+                        Some(n) => {
+                            buf.truncate(n);
+                            Ok(buf)
+                        }
+                        None => Ok(Vec::new()),
+                    }
+                }
             }
         })
     }
 
     pub fn write_chunk(&self, data: Vec<u8>) -> Result<(), KoyukiFfiError> {
+        let mut cancel_rx = self.cancel_tx.subscribe();
+        if *cancel_rx.borrow() {
+            return Err(KoyukiFfiError::Internal {
+                msg: "stream cancelled".into(),
+            });
+        }
         self.handle.block_on(async {
-            let mut guard = self.stream.lock().await;
-            let s = guard.as_mut().ok_or_else(|| KoyukiFfiError::Internal {
+            let mut guard = self.send.lock().await;
+            if *cancel_rx.borrow() {
+                *guard = None;
+                return Err(KoyukiFfiError::Internal {
+                    msg: "stream cancelled".into(),
+                });
+            }
+            let send = guard.as_mut().ok_or_else(|| KoyukiFfiError::Internal {
                 msg: "stream closed".into(),
             })?;
-            s.send
-                .write_all(&data)
-                .await
-                .map_err(|e| KoyukiFfiError::Internal {
-                    msg: format!("stream write failed: {e}"),
-                })
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    if let Some(mut s) = guard.take() {
+                        let _ = s.reset(0u32.into());
+                    }
+                    Err(KoyukiFfiError::Internal {
+                        msg: "stream cancelled".into(),
+                    })
+                }
+                res = send.write_all(&data) => {
+                    res.map_err(|e| KoyukiFfiError::Internal {
+                        msg: format!("stream write failed: {e}"),
+                    })
+                }
+            }
         })
     }
 
     pub fn finish(&self) -> Result<(), KoyukiFfiError> {
         self.handle.block_on(async {
-            let mut guard = self.stream.lock().await;
-            let s = guard.as_mut().ok_or_else(|| KoyukiFfiError::Internal {
+            let mut guard = self.send.lock().await;
+            let send = guard.as_mut().ok_or_else(|| KoyukiFfiError::Internal {
                 msg: "stream closed".into(),
             })?;
-            s.send.finish().map_err(|e| KoyukiFfiError::Internal {
+            send.finish().map_err(|e| KoyukiFfiError::Internal {
                 msg: format!("stream finish failed: {e}"),
             })
         })
+    }
+
+    /// Wake any blocked `read_chunk`/`write_chunk` calls and close both halves of the stream.
+    pub fn cancel(&self) {
+        let _ = self.cancel_tx.send(true);
+        let send = self.send.clone();
+        let recv = self.recv.clone();
+        self.handle.spawn(async move {
+            if let Some(mut s) = send.lock().await.take() {
+                let _ = s.reset(0u32.into());
+            }
+            if let Some(mut r) = recv.lock().await.take() {
+                let _ = r.stop(0u32.into());
+            }
+        });
     }
 }
 
@@ -365,14 +444,7 @@ impl KoyukiMobileNode {
         let s = self
             .rt
             .block_on(self.node.open_byte_stream(&peer, &channel, meta))?;
-        Ok(Arc::new(FfiByteStream {
-            handle: self.rt.handle().clone(),
-            remote_node_id: s.remote_node_id.clone(),
-            remote_name: s.remote_name.clone(),
-            channel: s.channel.clone(),
-            meta: s.meta.clone(),
-            stream: AsyncMutex::new(Some(s)),
-        }))
+        Ok(FfiByteStream::from_peer_stream(self.rt.handle().clone(), s))
     }
 
     /// Accept the next incoming QUIC `ByteStream` on `channel` (blocks until a peer opens one).
@@ -401,14 +473,7 @@ impl KoyukiMobileNode {
             })
         })?;
 
-        Ok(Arc::new(FfiByteStream {
-            handle: self.rt.handle().clone(),
-            remote_node_id: s.remote_node_id.clone(),
-            remote_name: s.remote_name.clone(),
-            channel: s.channel.clone(),
-            meta: s.meta.clone(),
-            stream: AsyncMutex::new(Some(s)),
-        }))
+        Ok(FfiByteStream::from_peer_stream(self.rt.handle().clone(), s))
     }
 
     /// Send a framed channel message (e.g. `koyuki.clip`, `koyuki.app`, `koyuki.study`).
@@ -584,6 +649,89 @@ mod tests {
         let ack = out_stream.read_chunk(1024).expect("read ack");
         assert_eq!(ack, b"ack");
         accept_handle.join().expect("accept thread");
+
+        node_a.shutdown();
+        node_b.shutdown();
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
+    fn ffi_byte_stream_full_duplex_and_cancel() {
+        let dir_a = temp_dir("duplex-a");
+        let dir_b = temp_dir("duplex-b");
+
+        let node_a = KoyukiMobileNode::boot(
+            dir_a.clone(),
+            "pc-duplex".into(),
+            vec![],
+            None,
+            true,
+        )
+        .expect("boot a");
+        let node_b = KoyukiMobileNode::boot(
+            dir_b.clone(),
+            "hp-duplex".into(),
+            vec![],
+            None,
+            true,
+        )
+        .expect("boot b");
+
+        let ticket = node_a.create_pair_ticket(60).expect("ticket");
+        node_b.join_with_ticket(ticket).expect("join");
+
+        let (received_tx, received_rx) = mpsc::channel();
+        let accept_node = node_a.clone();
+        let accept_handle = std::thread::spawn(move || {
+            let stream = accept_node
+                .accept_byte_stream("koyuki.term.duplex".into())
+                .expect("accept");
+            let data = stream.read_chunk(1024).expect("peer read");
+            let _ = received_tx.send(data);
+            // Keep stream open without writing so the client reader stays blocked until cancel().
+            let _ = stream.read_chunk(1024);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let client_stream = node_b
+            .open_byte_stream("pc-duplex".into(), "koyuki.term.duplex".into(), Vec::new())
+            .expect("open");
+
+        let reader_stream = client_stream.clone();
+        let (reader_done_tx, reader_done_rx) = mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let res = reader_stream.read_chunk(1024);
+            let _ = reader_done_tx.send(res);
+        });
+
+        // Give reader_thread time to enter and block inside read_chunk().
+        std::thread::sleep(Duration::from_millis(120));
+
+        // Writing on the same stream while read_chunk() is blocked must succeed immediately.
+        client_stream
+            .write_chunk(b"full-duplex-ok".to_vec())
+            .expect("write while reading");
+        let got = received_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("peer should receive write while client reads");
+        assert_eq!(got, b"full-duplex-ok");
+
+        // cancel() must wake up the blocked reader_thread cleanly.
+        client_stream.cancel();
+        let read_res = reader_done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("cancel must wake blocked read_chunk")
+            .expect("cancelled read returns clean empty vec");
+        assert!(read_res.is_empty());
+
+        assert!(
+            client_stream.write_chunk(b"after-cancel".to_vec()).is_err(),
+            "writes after cancel must fail"
+        );
+
+        reader_thread.join().expect("reader join");
+        accept_handle.join().expect("accept join");
 
         node_a.shutdown();
         node_b.shutdown();
