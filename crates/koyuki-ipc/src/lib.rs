@@ -137,4 +137,94 @@ mod tests {
         node.shutdown().await;
         let _ = std::fs::remove_dir_all(&paths.root);
     }
+
+    #[tokio::test]
+    async fn ipc_ws_events_and_stream_e2e() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let paths_a = temp_paths("ws-a");
+        let paths_b = temp_paths("ws-b");
+        LocalIdentity::init(&paths_a, Some("pc-ws".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-ws".into()), vec![], true).expect("init b");
+
+        let tok_a = paths_a.load_or_create_ipc_token().expect("tok a");
+        let tok_b = paths_b.load_or_create_ipc_token().expect("tok b");
+        let node_a = KoyukiNode::start_local_only(&paths_a).await.expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b).await.expect("start b");
+
+        let srv_a = start_ipc_server(node_a.clone(), tok_a.clone(), "127.0.0.1:0", None)
+            .await
+            .expect("ipc a");
+        let srv_b = start_ipc_server(node_b.clone(), tok_b.clone(), "127.0.0.1:0", None)
+            .await
+            .expect("ipc b");
+
+        let client_a = IpcClient::new(format!("http://{}", srv_a.local_addr), tok_a);
+        let client_b = IpcClient::new(format!("http://{}", srv_b.local_addr), tok_b);
+
+        let ticket = client_a.pair(60).await.expect("pair").ticket;
+        client_b.join(&ticket).await.expect("join");
+
+        // 1. Subscribe to events on A and send a message from B
+        let mut events_a = client_a
+            .subscribe_events(&["koyuki.clip"])
+            .await
+            .expect("subscribe");
+        client_b
+            .send_message("pc-ws", "koyuki.clip", b"ws-event-ok".to_vec())
+            .await
+            .expect("send");
+
+        let mut got_msg = false;
+        for _ in 0..10 {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), events_a.recv()).await
+                && let IpcEvent::Message { channel, text, .. } = ev
+            {
+                assert_eq!(channel, "koyuki.clip");
+                assert_eq!(text.as_deref(), Some("ws-event-ok"));
+                got_msg = true;
+                break;
+            }
+        }
+        assert!(got_msg, "expected IpcEvent::Message on WS /v1/events");
+
+        // 2. Bi-directional ByteStream via accept_stream + open_stream
+        let accept_task = tokio::spawn(async move {
+            let (notice, mut ws) = client_a.accept_stream("koyuki.fs").await.expect("accept");
+            assert_eq!(notice.channel, "koyuki.fs");
+            assert_eq!(notice.from_name, "laptop-ws");
+            while let Some(Ok(frame)) = ws.next().await {
+                if let WsMessage::Binary(data) = frame {
+                    ws.send(WsMessage::Binary(data)).await.expect("echo");
+                    break;
+                }
+            }
+        });
+
+        // Give accept_stream a moment to register `koyuki.fs` on node_a
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut stream_b = client_b
+            .open_stream("pc-ws", "koyuki.fs", b"hello.bin")
+            .await
+            .expect("open_stream");
+        stream_b
+            .send(WsMessage::Binary(b"stream-payload".to_vec().into()))
+            .await
+            .expect("send bin");
+        let echoed = tokio::time::timeout(Duration::from_secs(3), stream_b.next())
+            .await
+            .expect("echo timeout")
+            .expect("frame")
+            .expect("ok");
+        assert_eq!(echoed, WsMessage::Binary(b"stream-payload".to_vec().into()));
+        accept_task.await.expect("accept task");
+
+        srv_a.shutdown();
+        srv_b.shutdown();
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+    }
 }

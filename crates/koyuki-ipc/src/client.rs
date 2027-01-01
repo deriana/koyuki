@@ -1,11 +1,22 @@
 //! Typed Rust client SDK for talking to a running `koyukid` daemon via Local IPC.
 
-use crate::types::{BenchReq, ErrorBody, JoinReq, PairReq, PairResp, PeerView, SelfInfo};
+use crate::types::{
+    BenchReq, ErrorBody, IpcEvent, JoinReq, PairReq, PairResp, PeerView, SelfInfo, StreamOpenNotice,
+};
 use anyhow::{Context, Result, anyhow};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt;
 use koyuki_core::{BenchReport, KoyukiPaths, NodeConfig, PingReport};
 use koyuki_proto::PeerRecord;
 use reqwest::Client;
 use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+pub type IpcWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Debug, Clone)]
 pub struct IpcClient {
@@ -43,6 +54,74 @@ impl IpcClient {
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    fn ws_url(&self, path_and_query: &str) -> String {
+        let base = if let Some(rest) = self.base_url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = self.base_url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            format!("ws://{}", self.base_url)
+        };
+        format!("{base}{path_and_query}")
+    }
+
+    /// Subscribe to real-time `IpcEvent`s (`presence` & incoming `message`) over `WS /v1/events`.
+    pub async fn subscribe_events(&self, channels: &[&str]) -> Result<mpsc::Receiver<IpcEvent>> {
+        let chan_param = if channels.is_empty() {
+            "*".to_string()
+        } else {
+            channels.join(",")
+        };
+        let url = self.ws_url(&format!(
+            "/v1/events?token={}&channels={chan_param}",
+            self.token
+        ));
+        let (ws, _) = connect_async(&url)
+            .await
+            .with_context(|| format!("failed to connect WS {url}"))?;
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let (_, mut read) = ws.split();
+            while let Some(Ok(msg)) = read.next().await {
+                if let WsMessage::Text(txt) = msg
+                    && let Ok(ev) = serde_json::from_str::<IpcEvent>(&txt)
+                    && tx.send(ev).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    /// Open a bi-directional binary WebSocket bridged to a P2P QUIC `ByteStream` on `channel`.
+    pub async fn open_stream(&self, peer: &str, channel: &str, meta: &[u8]) -> Result<IpcWsStream> {
+        let mut path = format!("/v1/peers/{peer}/channels/{channel}/stream?token={}", self.token);
+        if !meta.is_empty() {
+            let encoded = STANDARD
+                .encode(meta)
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D");
+            path.push_str(&format!("&meta_b64={encoded}"));
+        }
+        let (ws, _) = connect_async(self.ws_url(&path)).await?;
+        Ok(ws)
+    }
+
+    /// Accept the next incoming P2P QUIC `ByteStream` on `channel` over binary WebSocket.
+    pub async fn accept_stream(&self, channel: &str) -> Result<(StreamOpenNotice, IpcWsStream)> {
+        let url = self.ws_url(&format!("/v1/channels/{channel}/accept?token={}", self.token));
+        let (mut ws, _) = connect_async(&url).await?;
+        while let Some(frame) = ws.next().await {
+            if let WsMessage::Text(txt) = frame? {
+                let notice: StreamOpenNotice = serde_json::from_str(&txt)?;
+                return Ok((notice, ws));
+            }
+        }
+        Err(anyhow!("IPC stream accept WebSocket closed before StreamOpenNotice"))
     }
 
     pub async fn self_info(&self) -> Result<SelfInfo> {
