@@ -11,10 +11,15 @@ description = "Background P2P daemon with Local IPC for the Koyuki Ecosystem"
 name = "koyukid"
 path = "src/main.rs"
 
+[features]
+default = []
+bridge = ["dep:koyukibridge"]
+
 [dependencies]
 koyuki-core.workspace = true
 koyuki-ipc.workspace = true
 koyuki-proto.workspace = true
+koyukibridge = { path = "../../../koyukibridge", optional = true }
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true

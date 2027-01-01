@@ -57,7 +57,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| node.config().ipc_addr.clone());
     let ipc_handle = start_ipc_server(
         node.clone(),
-        ipc_token,
+        ipc_token.clone(),
         &ipc_bind,
         Some(paths.ipc_socket_file()),
     )
@@ -100,6 +100,21 @@ async fn main() -> Result<()> {
         }
     });
 
+    #[cfg(feature = "bridge")]
+    let (bridge_stop_tx, bridge_task) = {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let bridge_client =
+            koyuki_ipc::IpcClient::new(format!("http://{}", ipc_handle.local_addr), ipc_token);
+        let task = tokio::spawn(async move {
+            if let Err(err) =
+                koyukibridge::run_bridge_with_client(bridge_client, Default::default(), rx).await
+            {
+                tracing::warn!("embedded koyukibridge stopped: {err:#}");
+            }
+        });
+        (tx, task)
+    };
+
     #[cfg(any(windows, target_os = "linux"))]
     let (tray_handle, mut tray_quit_rx) = match tray::spawn_tray(node.clone()).await {
         Some((h, rx)) => (Some(h), Some(rx)),
@@ -122,6 +137,11 @@ async fn main() -> Result<()> {
     tokio::signal::ctrl_c().await?;
 
     info!("shutting down koyukid...");
+    #[cfg(feature = "bridge")]
+    {
+        let _ = bridge_stop_tx.send(true);
+        let _ = bridge_task.await;
+    }
     #[cfg(any(windows, target_os = "linux"))]
     if let Some(h) = tray_handle {
         h.shutdown().await;
