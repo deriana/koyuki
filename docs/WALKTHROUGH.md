@@ -44,6 +44,10 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L738–856**: `handle_stream` (baca header frame dari `RecvStream` lalu dispatch 5 cabang `StreamKind`).
 - **L859–929**: Helper jalur (`describe_connection_path`: `relay`/`lan`/`direct_p2p`, `is_private_or_loopback` termasuk CGNAT `100.64.0.0/10` untuk NetBird, `constant_time_eq`).
 
+### C2. `crates/koyuki-core/src/streams.rs` - Antrean `ByteStream` per Channel
+- `StreamRegistry`: tiap channel punya satu antrean stream. Pendaftar terbaru yang menerima, dan dia mewarisi stream yang belum sempat diambil.
+- `StreamChannel`: tanda terima pendaftaran. Saat di-drop, channel ditahan 5 detik supaya app sempat `accept` lagi; kalau tidak ada yang datang, stream yang menunggu ditutup.
+
 ### D. `crates/koyuki-ipc/src/server.rs` (~598 baris) — Server Pintu Lokal (`koyukid`)
 - **L26–77**: `AppState`, `IpcServerHandle`, dan `build_router` (12 route Axum `/v1/...`, termasuk `POST /v1/peers/prune`).
 - **L79–186**: `start_ipc_server` — bind `TcpListener` (`127.0.0.1:7331`) + `UnixListener` (`0600` di Unix) atau `win_pipe::NamedPipeListener` (`\\.\pipe\koyukid`, `reject_remote_clients(true)` di Windows).
@@ -98,10 +102,10 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 3. Penerima Local IPC: `ws_events` → `handle_events_ws` (`tokio::select!` pada `msg_rx` & `pres_rx`) → filter `?channels=` → kirim JSON `IpcEvent::Message` ke `koyukibridge` / consumer.
 
 ### 4) Transfer Data Besar (`ByteStream`: QUIC ↔ WebSocket)
-1. Penerima lokal: `IpcClient::accept_stream("koyuki.fs")` → `ws_accept_stream` → `node.register_stream_channel("koyuki.fs")` (taruh `mpsc::Sender` di `stream_handlers`).
+1. Penerima lokal: `IpcClient::accept_stream("koyuki.fs")` → `ws_accept_stream` → `node.register_stream_channel("koyuki.fs")` (daftar di `StreamRegistry`).
 2. Pengirim lokal: `IpcClient::open_stream("pc-win", "koyuki.fs", meta)` → `ws_open_stream` → `node.open_byte_stream` → tulis `Frame { kind: ByteStream, payload: meta }` **tanpa** `finish()`.
-3. Penerima P2P: `handle_stream` cabang `StreamKind::ByteStream` → lempar `PeerByteStream` ke `stream_handlers["koyuki.fs"]`.
-4. `ws_accept_stream` mengirim 1 frame JSON `StreamOpenNotice`, lalu kedua sisi memanggil `bridge_ws_and_quic` (2 task paralel buffer 64 KiB: `quic_to_ws` & `ws_to_quic`). Setelah selesai, `StreamChannel` di-drop dan hanya menghapus pendaftarannya sendiri, jadi `accept` baru di channel yang sama tetap aman.
+3. Penerima P2P: `handle_stream` cabang `StreamKind::ByteStream` → masukkan `PeerByteStream` ke antrean channel `koyuki.fs`.
+4. `ws_accept_stream` mengirim 1 frame JSON `StreamOpenNotice`, lalu kedua sisi memanggil `bridge_ws_and_quic` (2 task paralel buffer 64 KiB: `quic_to_ws` & `ws_to_quic`). Setelah selesai, `StreamChannel` di-drop dan hanya menghapus pendaftarannya sendiri, jadi `accept` baru di channel yang sama tetap aman. Stream yang datang di sela dua `accept` menunggu di antrean.
 
 ---
 

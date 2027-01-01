@@ -2,12 +2,13 @@
 
 pub mod node;
 pub mod storage;
+mod streams;
 
 pub use node::{
     BenchReport, IncomingMessage, KoyukiNode, PeerByteStream, PeerPresence, PingReport,
-    StreamChannel,
 };
 pub use storage::{DEFAULT_IPC_ADDR, KoyukiPaths, LocalIdentity, NodeConfig, PeerStore};
+pub use streams::StreamChannel;
 
 #[cfg(test)]
 mod tests {
@@ -163,20 +164,31 @@ mod tests {
             .expect("second registration was removed");
         assert_eq!(stream.meta, b"after-release");
 
-        // Releasing the current registration does unregister the channel: the peer sees the
-        // stream end at once instead of waiting on a handler that is gone.
+        // Once the current registration is released too and nobody accepts again, a waiting
+        // peer sees its stream end instead of hanging. An unknown channel ends at once.
         drop(second);
-        let mut orphan = node_b
-            .open_byte_stream("pc-win", "koyuki.fs", Vec::new())
+        for (channel, limit_secs) in [("koyuki.fs", 15), ("koyuki.unknown", 3)] {
+            let mut orphan = node_b
+                .open_byte_stream("pc-win", channel, Vec::new())
+                .await
+                .expect("open orphan");
+            let reply = tokio::time::timeout(
+                Duration::from_secs(limit_secs),
+                orphan.recv.read_to_end(16),
+            )
             .await
-            .expect("open orphan");
-        let reply = tokio::time::timeout(Duration::from_secs(5), orphan.recv.read_to_end(16))
-            .await
-            .expect("unregistered channel must end the stream")
+            .expect("a stream without a consumer must end")
             .expect("read orphan");
-        assert!(reply.is_empty());
+            assert!(reply.is_empty());
+        }
 
+        // Shutting down releases a consumer that is still waiting.
+        let mut pending = node_a.register_stream_channel("koyuki.fs").expect("pending");
         node_a.shutdown().await;
+        let after_shutdown = tokio::time::timeout(Duration::from_secs(5), pending.recv())
+            .await
+            .expect("recv must end on shutdown");
+        assert!(after_shutdown.is_none());
         node_b.shutdown().await;
         let _ = std::fs::remove_dir_all(&paths_a.root);
         let _ = std::fs::remove_dir_all(&paths_b.root);

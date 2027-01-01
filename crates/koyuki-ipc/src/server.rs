@@ -538,7 +538,8 @@ async fn ws_accept_stream(
     if let Err(r) = check_auth(&headers, &query, &state.token) {
         return r;
     }
-    // Unregisters itself when dropped, without touching a newer accept on the same channel.
+    // Released when dropped, without touching a newer accept on the same channel. It is held
+    // while bridging so that streams arriving meanwhile wait for the consumer's next accept.
     let mut registration = match state.node.register_stream_channel(&channel) {
         Ok(registration) => registration,
         Err(err) => return err_response(StatusCode::BAD_REQUEST, err),
