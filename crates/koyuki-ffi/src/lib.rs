@@ -300,7 +300,8 @@ impl FfiByteStream {
 
     /// Wake any blocked `read_chunk`/`write_chunk` calls and close both halves of the stream.
     pub fn cancel(&self) {
-        let _ = self.cancel_tx.send(true);
+        // Unlike `send`, this is also kept for a read or write that starts only after this.
+        self.cancel_tx.send_replace(true);
         let send = self.send.clone();
         let recv = self.recv.clone();
         self.handle.spawn(async move {
@@ -716,6 +717,14 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("peer should receive write while client reads");
         assert_eq!(got, b"full-duplex-ok");
+
+        // cancel() must also hold when nothing is being read or written at that moment.
+        let idle = node_b
+            .open_byte_stream("pc-duplex".into(), "koyuki.term.idle".into(), Vec::new())
+            .expect("open idle");
+        idle.cancel();
+        assert!(*idle.cancel_tx.borrow(), "cancel must be remembered");
+        assert!(idle.read_chunk(16).expect("read after cancel").is_empty());
 
         // cancel() must wake up the blocked reader_thread cleanly.
         client_stream.cancel();
