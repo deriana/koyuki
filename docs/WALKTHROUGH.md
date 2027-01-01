@@ -64,7 +64,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L246–454**: `KoyukiMobileNode` — memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`.
 
 ### G. `crates/koyukid/src/main.rs` + `tray.rs` & `crates/koyuki-cli/src/main.rs`
-- `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → (di Windows) jalankan `tray::spawn_windows_tray` (ikon System Tray + tooltip live + tombol *Prune Revoked Peers* & *Quit Koyuki*) → tunggu `Ctrl+C` / Quit → graceful shutdown.
+- `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → jalankan `tray::spawn_tray` (ikon System Tray Windows Win32 & Linux StatusNotifierItem untuk Hyprland/`koyukishell` + tooltip live + tombol *Prune Revoked Peers* & *Quit Koyuki*) → tunggu `Ctrl+C` / Quit → graceful shutdown.
 - `koyuki-cli/src/main.rs`: subcommand `init`, `id`, `status`, `pair`, `join`, `peers`, `revoke`, `prune` (hapus peer `revoked`), `ping`, `bench`, `send`, `listen`, `doctor`, `backup`. Perintah operasional cek `try_daemon_client` dulu (lewat IPC); kalau `koyukid` mati, otomatis jatuh ke mode standalone sementara.
 
 ---
