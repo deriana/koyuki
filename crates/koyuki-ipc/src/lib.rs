@@ -132,8 +132,33 @@ mod tests {
         assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected resp: {resp}");
         assert!(resp.contains("pc-pipe"), "missing device name in resp: {resp}");
 
+        let ipc_client = IpcClient::from_named_pipe(&pipe_name, &token);
+        let self_info = ipc_client.self_info().await.expect("named pipe self_info");
+        assert_eq!(self_info.meta.name, "pc-pipe");
+
         let _ = tx.send(true);
         let _ = srv.await;
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_socket_ipc_serves_authenticated_self() {
+        let paths = temp_paths("uds");
+        LocalIdentity::init(&paths, Some("pc-uds".into()), vec![], true).expect("init");
+        let token = paths.load_or_create_ipc_token().expect("token");
+        let node = KoyukiNode::start_local_only(&paths).await.expect("start");
+        let sock_path = paths.root.join("koyukid-test.sock");
+        let srv = start_ipc_server(node.clone(), token.clone(), "127.0.0.1:0", Some(sock_path.clone()))
+            .await
+            .expect("ipc");
+
+        let ipc_client = IpcClient::from_unix_socket(&sock_path, &token);
+        let self_info = ipc_client.self_info().await.expect("uds self_info");
+        assert_eq!(self_info.meta.name, "pc-uds");
+
+        srv.shutdown();
         node.shutdown().await;
         let _ = std::fs::remove_dir_all(&paths.root);
     }
