@@ -45,7 +45,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L859–929**: Helper jalur (`describe_connection_path`: `relay`/`lan`/`direct_p2p`, `is_private_or_loopback` termasuk CGNAT `100.64.0.0/10` untuk NetBird, `constant_time_eq`).
 
 ### D. `crates/koyuki-ipc/src/server.rs` (~598 baris) — Server Pintu Lokal (`koyukid`)
-- **L26–77**: `AppState`, `IpcServerHandle`, dan `build_router` (11 route Axum `/v1/...`).
+- **L26–77**: `AppState`, `IpcServerHandle`, dan `build_router` (12 route Axum `/v1/...`, termasuk `POST /v1/peers/prune`).
 - **L79–186**: `start_ipc_server` — bind `TcpListener` (`127.0.0.1:7331`) + `UnixListener` (`0600` di Unix) atau `win_pipe::NamedPipeListener` (`\\.\pipe\koyukid`, `reject_remote_clients(true)` di Windows).
 - **L188–244**: `win_pipe::NamedPipeListener` — adaptor Windows Named Pipe ke trait `axum::serve::Listener`.
 - **L246–403**: `check_auth` (Bearer token / `?token=` constant-time) + 8 REST handlers (`get_self` s/d `post_msg`).
@@ -63,9 +63,9 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L164–244**: `FfiByteStream` — membungkus `PeerByteStream` + Tokio `Handle` agar Kotlin bisa memanggil `read_chunk`/`write_chunk`/`finish` secara sinkron lewat `block_on`.
 - **L246–454**: `KoyukiMobileNode` — memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`.
 
-### G. `crates/koyukid/src/main.rs` (106 baris) & `crates/koyuki-cli/src/main.rs` (~638 baris)
-- `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → tunggu `Ctrl+C` → graceful shutdown.
-- `koyuki-cli/src/main.rs`: 12 subcommand (`init`, `id`, `status`, `pair`, `join`, `peers`, `revoke`, `ping`, `bench`, `send`, `listen`, `doctor`, `backup`). Perintah operasional cek `try_daemon_client` dulu (lewat IPC); kalau `koyukid` mati, otomatis jatuh ke mode standalone sementara.
+### G. `crates/koyukid/src/main.rs` + `tray.rs` & `crates/koyuki-cli/src/main.rs`
+- `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → (di Windows) jalankan `tray::spawn_windows_tray` (ikon System Tray + tooltip live + tombol *Prune Revoked Peers* & *Quit Koyuki*) → tunggu `Ctrl+C` / Quit → graceful shutdown.
+- `koyuki-cli/src/main.rs`: subcommand `init`, `id`, `status`, `pair`, `join`, `peers`, `revoke`, `prune` (hapus peer `revoked`), `ping`, `bench`, `send`, `listen`, `doctor`, `backup`. Perintah operasional cek `try_daemon_client` dulu (lewat IPC); kalau `koyukid` mati, otomatis jatuh ke mode standalone sementara.
 
 ---
 
