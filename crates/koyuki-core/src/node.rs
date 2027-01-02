@@ -220,6 +220,14 @@ impl KoyukiNode {
         self.endpoint.online().await;
     }
 
+    /// Tell the endpoint that the network may have changed (Wi-Fi, mobile data, a VPN).
+    ///
+    /// Android does not let native code see this, so without it the node keeps using the sockets
+    /// and the relay connection of the network that is gone.
+    pub async fn network_changed(&self) {
+        self.endpoint.network_change().await;
+    }
+
     pub fn node_id(&self) -> EndpointId {
         self.endpoint.id()
     }

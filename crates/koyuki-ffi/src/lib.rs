@@ -387,6 +387,11 @@ impl KoyukiMobileNode {
         self.rt.block_on(self.node.wait_online());
     }
 
+    /// Call this from the app's network callback: Android hides network changes from native code.
+    pub fn network_changed(&self) {
+        self.rt.block_on(self.node.network_changed());
+    }
+
     pub fn node_id(&self) -> String {
         self.node.node_id().to_string()
     }
@@ -475,6 +480,28 @@ impl KoyukiMobileNode {
         })?;
 
         Ok(FfiByteStream::from_peer_stream(self.rt.handle().clone(), s))
+    }
+
+    /// Accept one `ByteStream` on a reply channel that is used only once, for at most `timeout_ms`.
+    ///
+    /// Unlike `accept_byte_stream` this always returns and leaves nothing registered behind.
+    pub fn accept_reply_stream(
+        &self,
+        channel: String,
+        timeout_ms: u64,
+    ) -> Result<Arc<FfiByteStream>, KoyukiFfiError> {
+        let mut rx = self.node.register_stream_channel(&channel)?;
+        let wait = std::time::Duration::from_millis(timeout_ms);
+        let stream = self
+            .rt
+            .block_on(async { tokio::time::timeout(wait, rx.recv()).await })
+            .map_err(|_| KoyukiFfiError::Internal {
+                msg: "no answer from the peer in time".into(),
+            })?
+            .ok_or_else(|| KoyukiFfiError::Internal {
+                msg: format!("stream channel '{channel}' closed"),
+            })?;
+        Ok(FfiByteStream::from_peer_stream(self.rt.handle().clone(), stream))
     }
 
     /// Send a framed channel message (e.g. `koyuki.clip`, `koyuki.app`, `koyuki.study`).
@@ -725,6 +752,29 @@ mod tests {
         idle.cancel();
         assert!(*idle.cancel_tx.borrow(), "cancel must be remembered");
         assert!(idle.read_chunk(16).expect("read after cancel").is_empty());
+
+        // A reply that never comes must give the thread back instead of blocking it forever.
+        let started = std::time::Instant::now();
+        assert!(node_b.accept_reply_stream("koyuki.sys.none".into(), 200).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // The same channel can then still be used.
+        let waiter = node_b.clone();
+        let reply_handle = std::thread::spawn(move || {
+            let reply = waiter
+                .accept_reply_stream("koyuki.sys.none".into(), 5_000)
+                .expect("reply stream");
+            reply.read_chunk(64).expect("read reply")
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let reply = node_a
+            .open_byte_stream("hp-duplex".into(), "koyuki.sys.none".into(), Vec::new())
+            .expect("open reply");
+        reply.write_chunk(b"late but fine".to_vec()).expect("write reply");
+        reply.finish().expect("finish reply");
+        assert_eq!(reply_handle.join().expect("reply thread"), b"late but fine");
+
+        // A changed network must not break the node or its open streams.
+        node_b.network_changed();
 
         // cancel() must wake up the blocked reader_thread cleanly.
         client_stream.cancel();
