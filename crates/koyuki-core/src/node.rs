@@ -105,6 +105,8 @@ pub struct BenchReport {
 struct PairingWindow {
     secret: String,
     expires_at_unix: u64,
+    /// The only device that may use the ticket, when it was made for a known one.
+    for_node_id: Option<String>,
     completed_tx: Option<oneshot::Sender<PeerRecord>>,
 }
 
@@ -306,6 +308,16 @@ impl KoyukiNode {
         &self,
         ttl_secs: u64,
     ) -> Result<(String, oneshot::Receiver<PeerRecord>)> {
+        self.create_pair_ticket_for(ttl_secs, None)
+    }
+
+    /// Like [`Self::create_pair_ticket`], but only the device `for_node_id` can use the ticket,
+    /// so that it is worthless to anyone else who sees it on the way.
+    pub fn create_pair_ticket_for(
+        &self,
+        ttl_secs: u64,
+        for_node_id: Option<String>,
+    ) -> Result<(String, oneshot::Receiver<PeerRecord>)> {
         let secret_bytes = SecretKey::generate().to_bytes();
         let pair_secret = URL_SAFE_NO_PAD.encode(secret_bytes);
         let expires_at_unix = now_unix().saturating_add(ttl_secs);
@@ -333,6 +345,7 @@ impl KoyukiNode {
             *guard = PairingState::Active(PairingWindow {
                 secret: pair_secret,
                 expires_at_unix,
+                for_node_id,
                 completed_tx: Some(tx),
             });
         }
@@ -342,7 +355,19 @@ impl KoyukiNode {
 
     /// Join an inviter device using an encoded `koyuki1:...` pairing ticket.
     pub async fn join_with_ticket(&self, raw_ticket: &str) -> Result<PeerRecord> {
+        self.join_with_ticket_from(raw_ticket, None).await
+    }
+
+    /// Like [`Self::join_with_ticket`], but refuses a ticket of any device but `expected_node_id`.
+    pub async fn join_with_ticket_from(
+        &self,
+        raw_ticket: &str,
+        expected_node_id: Option<&str>,
+    ) -> Result<PeerRecord> {
         let ticket = PairingTicket::decode(raw_ticket)?;
+        if expected_node_id.is_some_and(|id| id != ticket.inviter.node_id) {
+            return Err(anyhow!("the pairing ticket belongs to another device"));
+        }
         if ticket.is_expired() {
             return Err(anyhow!("pairing ticket has expired"));
         }
@@ -776,6 +801,15 @@ impl KoyukiNode {
                 .lock()
                 .map_err(|_| anyhow!("pairing lock poisoned"))?;
             match &*guard {
+                PairingState::Active(win)
+                    if constant_time_eq(&win.secret, &req.pair_secret)
+                        && win
+                            .for_node_id
+                            .as_ref()
+                            .is_some_and(|id| *id != req.joiner.node_id) =>
+                {
+                    Err("this pairing ticket was made for another device".to_string())
+                }
                 PairingState::Active(win) if constant_time_eq(&win.secret, &req.pair_secret) => {
                     if now_unix() <= win.expires_at_unix {
                         let prev = std::mem::replace(

@@ -406,6 +406,29 @@ impl KoyukiMobileNode {
         Ok(ticket)
     }
 
+    /// Like `create_pair_ticket`, but only the device `node_id` can use the ticket.
+    pub fn create_pair_ticket_for(
+        &self,
+        ttl_secs: u64,
+        node_id: String,
+    ) -> Result<String, KoyukiFfiError> {
+        let (ticket, _rx) = self.node.create_pair_ticket_for(ttl_secs, Some(node_id))?;
+        Ok(ticket)
+    }
+
+    /// Join with a ticket that must come from the device `expected_node_id`.
+    pub fn join_with_ticket_from(
+        &self,
+        ticket: String,
+        expected_node_id: String,
+    ) -> Result<FfiPeerRecord, KoyukiFfiError> {
+        let peer = self.rt.block_on(
+            self.node
+                .join_with_ticket_from(&ticket, Some(&expected_node_id)),
+        )?;
+        Ok(peer.into())
+    }
+
     /// Join an inviter device using a scanned `koyuki1:...` QR ticket.
     pub fn join_with_ticket(&self, ticket: String) -> Result<FfiPeerRecord, KoyukiFfiError> {
         let peer = self.rt.block_on(self.node.join_with_ticket(&ticket))?;
@@ -706,8 +729,12 @@ mod tests {
         )
         .expect("boot b");
 
-        let ticket = node_a.create_pair_ticket(60).expect("ticket");
-        node_b.join_with_ticket(ticket).expect("join");
+        let ticket = node_a
+            .create_pair_ticket_for(60, node_b.node_id())
+            .expect("ticket");
+        node_b
+            .join_with_ticket_from(ticket, node_a.node_id())
+            .expect("join");
 
         let (received_tx, received_rx) = mpsc::channel();
         let accept_node = node_a.clone();

@@ -23,6 +23,9 @@ pub struct PeerView {
 pub struct PairReq {
     #[serde(default = "default_pair_ttl")]
     pub ttl_secs: u64,
+    /// Let only this device use the ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_node_id: Option<String>,
 }
 
 fn default_pair_ttl() -> u64 {
@@ -33,11 +36,17 @@ fn default_pair_ttl() -> u64 {
 pub struct PairResp {
     pub ticket: String,
     pub expires_in_secs: u64,
+    /// Echo of the request. Missing from a koyukid that can't bind a ticket to a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinReq {
     pub ticket: String,
+    /// Refuse the ticket of any other device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

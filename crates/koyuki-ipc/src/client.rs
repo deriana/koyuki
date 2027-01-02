@@ -341,13 +341,39 @@ impl IpcClient {
     }
 
     pub async fn pair(&self, ttl_secs: u64) -> Result<PairResp> {
-        let body = serde_json::to_vec(&PairReq { ttl_secs })?;
+        let body = serde_json::to_vec(&PairReq {
+            ttl_secs,
+            for_node_id: None,
+        })?;
         self.request_json(Method::POST, "/v1/pair", Some(body)).await
+    }
+
+    /// A ticket that only the device `node_id` can use.
+    pub async fn pair_for(&self, ttl_secs: u64, node_id: &str) -> Result<PairResp> {
+        let body = serde_json::to_vec(&PairReq {
+            ttl_secs,
+            for_node_id: Some(node_id.to_string()),
+        })?;
+        let resp: PairResp = self.request_json(Method::POST, "/v1/pair", Some(body)).await?;
+        if resp.for_node_id.as_deref() != Some(node_id) {
+            return Err(anyhow!("koyukid is too old for this; update it and try again"));
+        }
+        Ok(resp)
     }
 
     pub async fn join(&self, ticket: &str) -> Result<PeerRecord> {
         let body = serde_json::to_vec(&JoinReq {
             ticket: ticket.to_string(),
+            expected_node_id: None,
+        })?;
+        self.request_json(Method::POST, "/v1/join", Some(body)).await
+    }
+
+    /// Join with a ticket that must come from the device `node_id`.
+    pub async fn join_from(&self, ticket: &str, node_id: &str) -> Result<PeerRecord> {
+        let body = serde_json::to_vec(&JoinReq {
+            ticket: ticket.to_string(),
+            expected_node_id: Some(node_id.to_string()),
         })?;
         self.request_json(Method::POST, "/v1/join", Some(body)).await
     }

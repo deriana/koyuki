@@ -63,8 +63,14 @@ mod tests {
         assert_eq!(self_a.meta.name, "pc-win");
 
         // Pair via IPC
-        let pair_resp = client_a.pair(60).await.expect("pair a");
-        let joined = client_b.join(&pair_resp.ticket).await.expect("join b");
+        let id_a = self_a.meta.node_id.clone();
+        let id_b = client_b.self_info().await.expect("self b").meta.node_id;
+        let pair_resp = client_a.pair_for(60, &id_b).await.expect("pair a");
+        assert!(client_b.join_from(&pair_resp.ticket, &id_b).await.is_err());
+        let joined = client_b
+            .join_from(&pair_resp.ticket, &id_a)
+            .await
+            .expect("join b");
         assert_eq!(joined.name, "pc-win");
 
         // Ping via IPC

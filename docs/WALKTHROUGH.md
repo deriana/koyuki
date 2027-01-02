@@ -36,7 +36,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 - **L98–170**: `KoyukiNode` + `start` / `start_local_only` / `start_with_builder` (bangun `iroh::Endpoint`, pasang ALPN, buat `broadcast` channel, jalankan `spawn_accept_loop`).
 - **L172–245**: `spawn_presence_loop` (ping berkala tiap peer, timeout 3 detik) & getter/subscriber (`subscribe_messages`, `subscribe_presence`, `peer_presence`).
 - **L247–291**: ByteStream API: `register_stream_channel` (mengembalikan `StreamChannel`, lepas otomatis saat di-drop), `open_byte_stream`.
-- **L293–388**: Pairing API: `create_pair_ticket` (window sekali pakai) & `join_with_ticket`.
+- **L293–388**: Pairing API: `create_pair_ticket` (window sekali pakai) & `join_with_ticket`; varian `_for` / `_from` mengikat tiket ke satu device.
 - **L390–500**: Outbound `/koyuki/v1`: `connect_trusted`, `ping`, `bench` (kirim chunk 64 KiB tanpa tahan seluruh payload di RAM), `send_message`, `revoke_and_broadcast`.
 - **L501–584**: Update status (`record_online`, `mark_offline`), `broadcast_roster` (gossip paralel ke semua trusted peers), dan `shutdown`.
 - **L586–653**: Inbound acceptor: `spawn_accept_loop` → `handle_incoming` (routing ALPN + cek allowlist `is_trusted` sebelum baca stream).
@@ -65,7 +65,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 ### F. `crates/koyuki-ffi/src/lib.rs` — Jembatan Android (UniFFI)
 - **DTO & Event:** `uniffi::Record` (`FfiPeerRecord`, `FfiPeerPresence`, `FfiPingReport`, `FfiBenchReport`, `FfiIncomingMessage`) & callback trait `KoyukiEventListener`.
 - **`FfiByteStream`:** memecah `PeerByteStream` lewat `into_parts()` (`SendStream`, `RecvStream`, dan `PeerStreamGuard` agar koneksi QUIC induk tetap hidup) dengan kunci `send` dan `recv` terpisah supaya baca dan tulis bisa jalan bersamaan, plus `cancel()` untuk membangunkan reader/writer dan menutup stream.
-- **`KoyukiMobileNode`:** memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`.
+- **`KoyukiMobileNode`:** memegang internal Tokio `Runtime` (2 worker thread), `KoyukiNode`, `event_task`, dan cache `stream_channels` untuk `accept_byte_stream`. `accept_reply_stream` menerima satu balasan dengan batas waktu lalu melepas channel-nya; `network_changed` dipanggil Android tiap jaringan berganti.
 
 ### G. `crates/koyukid/src/main.rs` + `tray.rs` & `crates/koyuki-cli/src/main.rs`
 - `koyukid/src/main.rs`: start `KoyukiNode` → `wait_online` → `start_ipc_server` → `spawn_presence_loop` → jalankan `tray::spawn_tray` (ikon System Tray Windows Win32 & Linux StatusNotifierItem untuk Hyprland/`koyukishell` + tooltip live + tombol *Prune Revoked Peers* & *Quit Koyuki*) → tunggu `Ctrl+C` / Quit → graceful shutdown.

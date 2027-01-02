@@ -302,6 +302,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bound_ticket_works_only_between_the_two_expected_devices() {
+        let paths_a = temp_paths("bound-a");
+        let paths_b = temp_paths("bound-b");
+        let paths_c = temp_paths("bound-c");
+        LocalIdentity::init(&paths_a, Some("pc-win".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("laptop-linux".into()), vec![], true).expect("init b");
+        LocalIdentity::init(&paths_c, Some("stranger".into()), vec![], true).expect("init c");
+        let node_a = KoyukiNode::start_local_only(&paths_a).await.expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b).await.expect("start b");
+        let node_c = KoyukiNode::start_local_only(&paths_c).await.expect("start c");
+
+        let (ticket, _rx) = node_a
+            .create_pair_ticket_for(60, Some(node_b.node_id().to_string()))
+            .expect("ticket");
+
+        // A device that saw the ticket on the way can't use it, and doesn't use it up either.
+        assert!(node_c.join_with_ticket(&ticket).await.is_err());
+        assert!(node_a.peers().resolve("stranger").is_none());
+
+        // The joiner refuses a ticket that isn't from the device it talked to.
+        let wrong = node_c.node_id().to_string();
+        assert!(node_b.join_with_ticket_from(&ticket, Some(&wrong)).await.is_err());
+
+        let right = node_a.node_id().to_string();
+        node_b
+            .join_with_ticket_from(&ticket, Some(&right))
+            .await
+            .expect("expected device joins");
+        assert!(node_a.peers().resolve("laptop-linux").is_some());
+
+        node_a.shutdown().await;
+        node_b.shutdown().await;
+        node_c.shutdown().await;
+        for paths in [paths_a, paths_b, paths_c] {
+            let _ = std::fs::remove_dir_all(&paths.root);
+        }
+    }
+
+    #[tokio::test]
     async fn pair_ticket_is_single_use_one_device_only() {
         let paths_a = temp_paths("single-use-a");
         let paths_b = temp_paths("single-use-b");

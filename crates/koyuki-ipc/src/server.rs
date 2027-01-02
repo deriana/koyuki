@@ -321,10 +321,14 @@ async fn post_pair(
     if let Err(r) = check_auth(&headers, &query, &state.token) {
         return r;
     }
-    match state.node.create_pair_ticket(req.ttl_secs) {
+    match state
+        .node
+        .create_pair_ticket_for(req.ttl_secs, req.for_node_id.clone())
+    {
         Ok((ticket, _rx)) => Json(PairResp {
             ticket,
             expires_in_secs: req.ttl_secs,
+            for_node_id: req.for_node_id,
         })
         .into_response(),
         Err(err) => err_response(StatusCode::INTERNAL_SERVER_ERROR, err),
@@ -340,7 +344,11 @@ async fn post_join(
     if let Err(r) = check_auth(&headers, &query, &state.token) {
         return r;
     }
-    match state.node.join_with_ticket(&req.ticket).await {
+    match state
+        .node
+        .join_with_ticket_from(&req.ticket, req.expected_node_id.as_deref())
+        .await
+    {
         Ok(peer) => Json(peer).into_response(),
         Err(err) => err_response(StatusCode::BAD_REQUEST, err),
     }

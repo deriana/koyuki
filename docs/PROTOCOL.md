@@ -55,8 +55,8 @@ Setiap request wajib menyertakan bearer token lokal yang disimpan di `~/.config/
 | :--- | :--- | :--- |
 | `GET` | `/v1/self` | Metadata node lokal, relay, direct addrs, jumlah peer |
 | `GET` | `/v1/peers` | Daftar semua peer + live `PeerPresence` (`online`/`offline`, `path`, `rtt_ms`) |
-| `POST` | `/v1/pair` | Body `{"ttl_secs": 120}` → kembalikan `{"ticket": "koyuki1:...", "expires_in_secs": 120}` |
-| `POST` | `/v1/join` | Body `{"ticket": "koyuki1:..."}` → gabungkan device ke ekosistem |
+| `POST` | `/v1/pair` | Body `{"ttl_secs": 120}` (opsional `"for_node_id"`: hanya device itu yang bisa memakai tiketnya) → kembalikan `{"ticket": "koyuki1:...", "expires_in_secs": 120}` |
+| `POST` | `/v1/join` | Body `{"ticket": "koyuki1:..."}` (opsional `"expected_node_id"`: tolak tiket dari device lain) → gabungkan device ke ekosistem |
 | `DELETE` | `/v1/peers/{peer}` | Cabut akses peer & sebarkan tombstone |
 | `POST` | `/v1/peers/{peer}/ping` | Ping peer secara P2P |
 | `POST` | `/v1/peers/{peer}/bench` | Body `{"bytes": 10485760}` → benchmark throughput |
