@@ -34,7 +34,7 @@ Panduan ini dibuat supaya kamu bukan cuma paham alur besarnya, tapi benar-benar 
 ### C. `crates/koyuki-core/src/node.rs` (~930 baris) — Otak Jaringan P2P (File Terbesar)
 - **L25–96**: Struct publik (`IncomingMessage`, `PeerPresence`, `PeerByteStream`, `PingReport`, `BenchReport`) & internal `PairingWindow`.
 - **L98–170**: `KoyukiNode` + `start` / `start_local_only` / `start_with_builder` (bangun `iroh::Endpoint`, pasang ALPN, buat `broadcast` channel, jalankan `spawn_accept_loop`).
-- **L172–245**: `spawn_presence_loop` (ping berkala tiap peer, timeout 3 detik) & getter/subscriber (`subscribe_messages`, `subscribe_presence`, `peer_presence`).
+- **L172–245**: `spawn_presence_loop` (ping berkala tiap peer, timeout 8 detik; HP dan peer yang tidak menjawab di-ping lebih jarang, `set_presence_interval` mengubah jedanya supaya HP hemat baterai saat di background) & getter/subscriber (`subscribe_messages`, `subscribe_presence`, `peer_presence`).
 - **L247–291**: ByteStream API: `register_stream_channel` (mengembalikan `StreamChannel`, lepas otomatis saat di-drop), `open_byte_stream`.
 - **L293–388**: Pairing API: `create_pair_ticket` (window sekali pakai) & `join_with_ticket`; varian `_for` / `_from` mengikat tiket ke satu device.
 - **L390–500**: Outbound `/koyuki/v1`: `connect_trusted`, `ping`, `bench` (kirim chunk 64 KiB tanpa tahan seluruh payload di RAM), `send_message`, `revoke_and_broadcast`.

@@ -88,6 +88,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths_b.root);
     }
 
+    /// A phone opens its app again: a loop that hardly runs has to look at every peer at once.
+    #[tokio::test]
+    async fn changing_presence_interval_probes_right_away() {
+        let paths_a = temp_paths("presence-a");
+        let paths_b = temp_paths("presence-b");
+        LocalIdentity::init(&paths_a, Some("a".into()), vec![], true).expect("init a");
+        LocalIdentity::init(&paths_b, Some("b".into()), vec![], true).expect("init b");
+        let node_a = KoyukiNode::start_local_only(&paths_a).await.expect("start a");
+        let node_b = KoyukiNode::start_local_only(&paths_b).await.expect("start b");
+        let (ticket, _rx) = node_a.create_pair_ticket(60).expect("ticket");
+        node_b.join_with_ticket(&ticket).await.expect("join");
+        let id_b = node_b.node_id().to_string();
+
+        node_a.spawn_presence_loop(Duration::from_secs(3600));
+        let mut presence = node_a.subscribe_presence();
+        let first = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = presence.recv().await.expect("presence");
+                if p.node_id == id_b && p.rtt_ms.is_some() {
+                    break p;
+                }
+            }
+        })
+        .await
+        .expect("first probe");
+        assert_eq!(first.state, "online");
+
+        node_b.shutdown().await;
+        node_a.set_presence_interval(Duration::from_secs(1800));
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while node_a.peer_presence(&id_b).state != "offline" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the change probes at once and finds the peer gone");
+
+        node_a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&paths_a.root);
+        let _ = std::fs::remove_dir_all(&paths_b.root);
+    }
+
     #[tokio::test]
     async fn byte_stream_bidirectional_e2e() {
         let paths_a = temp_paths("stream-a");

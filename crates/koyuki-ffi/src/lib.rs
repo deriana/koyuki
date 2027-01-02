@@ -392,6 +392,12 @@ impl KoyukiMobileNode {
         self.rt.block_on(self.node.network_changed());
     }
 
+    /// How often peers are probed. Each probe costs battery, so use a long one in the background.
+    pub fn set_presence_interval(&self, secs: u64) {
+        self.node
+            .set_presence_interval(std::time::Duration::from_secs(secs.max(10)));
+    }
+
     pub fn node_id(&self) -> String {
         self.node.node_id().to_string()
     }

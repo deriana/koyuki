@@ -10,17 +10,17 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
 use koyuki_proto::{
-    ALPN_MAIN, ALPN_PAIR, BenchResult, DeviceMeta, Frame, MAX_MESSAGE_BYTES, PROTO_VERSION,
+    ALPN_MAIN, ALPN_PAIR, BenchResult, DeviceMeta, DeviceOs, Frame, MAX_MESSAGE_BYTES, PROTO_VERSION,
     PairRequest, PairResponse, PairingTicket, PeerRecord, PeerStatus, PongPayload, StreamKind,
     now_unix, validate_channel,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 use tracing::{debug, info, warn};
 
 /// Message received on a multiplexed `koyuki.*` channel from a trusted peer.
@@ -130,6 +130,17 @@ pub struct KoyukiNode {
     presence_tx: broadcast::Sender<PeerPresence>,
     incoming_tx: broadcast::Sender<IncomingMessage>,
     streams: StreamRegistry,
+    presence_every: Arc<watch::Sender<Duration>>,
+    presence_now: Arc<Notify>,
+    /// Probes in a row that a peer did not answer.
+    misses: Arc<Mutex<HashMap<String, u32>>>,
+}
+
+/// Every how many rounds a peer is probed. A probe wakes a phone, and one to a device that is
+/// switched off is wasted; that device says hello by itself when it is back.
+fn probe_stride(is_phone: bool, misses: u32) -> u64 {
+    let backoff = 1 << misses.saturating_sub(2).min(4);
+    if is_phone { backoff.max(4) } else { backoff }
 }
 
 impl KoyukiNode {
@@ -185,6 +196,9 @@ impl KoyukiNode {
             presence_tx,
             incoming_tx,
             streams: StreamRegistry::new(),
+            presence_every: Arc::new(watch::channel(Duration::from_secs(30)).0),
+            presence_now: Arc::new(Notify::new()),
+            misses: Arc::new(Mutex::new(HashMap::new())),
         };
 
         node.spawn_accept_loop();
@@ -192,29 +206,61 @@ impl KoyukiNode {
     }
 
     /// Start a lightweight background loop probing trusted peers to keep presence fresh.
+    ///
+    /// Phones and peers that don't answer are probed less often, and a peer that was heard from
+    /// in the meantime is not probed at all.
     pub fn spawn_presence_loop(&self, interval: Duration) {
+        self.presence_every.send_replace(interval);
+        let mut every = self.presence_every.subscribe();
         let node = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                if node.endpoint.is_closed() {
-                    break;
-                }
+            let mut round = 0u64;
+            let mut everyone = true;
+            while !node.endpoint.is_closed() {
+                let interval = *every.borrow_and_update();
                 for peer in node.peers.trusted_peers() {
-                    let n = node.clone();
-                    tokio::spawn(async move {
-                        match tokio::time::timeout(Duration::from_secs(8), n.ping(&peer.node_id))
-                            .await
-                        {
-                            Ok(Ok(_)) => {}
-                            _ => n.mark_offline(&peer.node_id),
-                        }
-                    });
+                    if everyone || node.probe_due(&peer, round, interval) {
+                        let n = node.clone();
+                        tokio::spawn(async move { n.probe(&peer.node_id).await });
+                    }
                 }
+                round += 1;
+                everyone = tokio::select! {
+                    _ = tokio::time::sleep(interval) => false,
+                    _ = every.changed() => true,
+                    _ = node.presence_now.notified() => true,
+                };
             }
         });
+    }
+
+    /// Change how often the presence loop runs, such as rarely while a phone's app is not on
+    /// screen. It probes every peer once right away.
+    pub fn set_presence_interval(&self, interval: Duration) {
+        self.presence_every.send_replace(interval);
+    }
+
+    fn probe_due(&self, peer: &PeerRecord, round: u64, interval: Duration) -> bool {
+        let seen = self.peer_presence(&peer.node_id);
+        let heard_recently = seen.state == "online"
+            && now_unix().saturating_sub(seen.last_seen_unix) < interval.as_secs() / 2;
+        let misses = self
+            .misses
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&peer.node_id).copied())
+            .unwrap_or(0);
+        !heard_recently && round.is_multiple_of(probe_stride(peer.os == DeviceOs::Android, misses))
+    }
+
+    async fn probe(&self, node_id: &str) {
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(8), self.ping(node_id)).await {
+            return;
+        }
+        if let Ok(mut misses) = self.misses.lock() {
+            *misses.entry(node_id.to_string()).or_default() += 1;
+        }
+        self.mark_offline(node_id);
     }
 
     /// Wait until the endpoint has discovered its home relay / network addresses.
@@ -228,6 +274,7 @@ impl KoyukiNode {
     /// and the relay connection of the network that is gone.
     pub async fn network_changed(&self) {
         self.endpoint.network_change().await;
+        self.presence_now.notify_one();
     }
 
     pub fn node_id(&self) -> EndpointId {
@@ -590,6 +637,14 @@ impl KoyukiNode {
         rtt_ms: Option<f64>,
         remote_addr: Option<String>,
     ) -> bool {
+        if let Ok(mut misses) = self.misses.lock() {
+            misses.remove(node_id);
+        }
+        // Only a ping measures it, so keep the last one for as long as the route is the same.
+        let rtt_ms = rtt_ms.or_else(|| {
+            let last = self.peer_presence(node_id);
+            last.rtt_ms.filter(|_| last.state == "online" && last.path == path)
+        });
         let snapshot = PeerPresence {
             node_id: node_id.to_string(),
             state: "online".into(),
@@ -1103,4 +1158,19 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_stride;
+
+    #[test]
+    fn silent_peers_and_phones_are_probed_less_often() {
+        assert_eq!(probe_stride(false, 0), 1);
+        assert_eq!(probe_stride(false, 2), 1);
+        assert_eq!(probe_stride(false, 4), 4);
+        assert_eq!(probe_stride(false, 1000), 16);
+        assert_eq!(probe_stride(true, 0), 4);
+        assert_eq!(probe_stride(true, 1000), 16);
+    }
 }
